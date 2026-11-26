@@ -853,6 +853,95 @@ describe("connectionStore metadata loading", () => {
     expect(loadSchemaCache.mock.calls.every(([key]) => !legacyKeys.has(key) && key.includes("-jdbc-schema-v1"))).toBe(true);
   });
 
+  it("keeps space-padded MySQL table identifiers when a grouped table node loads", async () => {
+    const connection = mysqlConnection();
+    const listTables = vi.fn().mockResolvedValue([
+      { name: " orders ", table_type: "TABLE", comment: null },
+      { name: "orders", table_type: "TABLE", comment: null },
+    ]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      listTables,
+      listObjects: vi.fn().mockResolvedValue([]),
+      loadSchemaCache: vi.fn().mockResolvedValue(null),
+      saveSchemaCache: vi.fn().mockResolvedValue(undefined),
+      saveConnections: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    useSettingsStore().editorSettings.sidebarObjectDisplay = "grouped";
+    useSettingsStore().desktopSettings.sidebar_table_page_size = 200;
+    const store = useConnectionStore();
+    const tableGroup: TreeNode = { id: "mysql-1:app:__tables", label: "tree.tables", type: "group-tables", connectionId: connection.id, database: "app", isExpanded: true, children: [] };
+    store.connections = [connection];
+    store.connectedIds.add(connection.id);
+    store.treeNodes = [
+      {
+        id: connection.id,
+        label: connection.name,
+        type: "connection",
+        connectionId: connection.id,
+        isExpanded: true,
+        children: [{ id: "mysql-1:app", label: "app", type: "database", connectionId: connection.id, database: "app", isExpanded: true, children: [tableGroup] }],
+      },
+    ];
+
+    await store.loadObjectGroupChildren(tableGroup);
+
+    const rows = tableGroup.children?.filter((node) => node.type === "table") ?? [];
+    expect(rows.map((node) => [node.label, node.tableName])).toEqual([
+      [" orders ", " orders "],
+      ["orders", "orders"],
+    ]);
+    expect(new Set(rows.map((node) => node.id)).size).toBe(2);
+  });
+
+  it.each([false, true])("clears persisted Oracle loading flags without stopping live loads (force=%s)", async (force) => {
+    const connection = oracleConnection();
+    const cacheKey = `${connection.id}:XE:schemas-v2:hide-system`;
+    const group: TreeNode = { id: `${connection.id}:MYXCSC:MYXCSC:group-tables`, label: "Tables", type: "group-tables", connectionId: connection.id, database: "MYXCSC", schema: "MYXCSC", isExpanded: false, isLoading: true, children: [] };
+    const schema: TreeNode = { id: `${connection.id}:MYXCSC:MYXCSC`, label: "MYXCSC", type: "schema", connectionId: connection.id, database: "MYXCSC", schema: "MYXCSC", isExpanded: false, isLoading: true, children: [group] };
+    const cachedPayload = encodeSchemaTreeCache([schema]);
+    const saveSchemaCache = vi.fn().mockResolvedValue(undefined);
+    const listSchemas = vi.fn().mockResolvedValue(["MYXCSC"]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      listSchemas,
+      loadSchemaCache: vi.fn(async (key: string) => (key === cacheKey ? cachedPayload : null)),
+      saveSchemaCache,
+      saveConnections: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [connection];
+    store.connectedIds.add(connection.id);
+    store.treeNodes = [{ id: connection.id, label: connection.name, type: "connection", connectionId: connection.id, children: force ? [schema] : [] }];
+
+    await store.loadDatabases(connection.id, { force, connectedOnly: true });
+
+    const liveSchema = store.treeNodes[0].children?.find((node) => node.type === "schema");
+    expect(liveSchema?.label).toBe("MYXCSC");
+    expect(liveSchema?.isLoading).toBe(force);
+    expect(liveSchema?.children?.[0].isLoading).toBe(force);
+    if (force) {
+      const saved = saveSchemaCache.mock.calls.find(([key]) => key === cacheKey)?.[1];
+      expect(saved).toBeDefined();
+      const savedSchema = saved.children.find((node: TreeNode) => node.type === "schema");
+      expect(savedSchema.isLoading).toBe(false);
+      expect(savedSchema.children[0].isLoading).toBe(false);
+      expect(schema.isLoading).toBe(true);
+    } else {
+      expect(listSchemas).not.toHaveBeenCalled();
+      expect(cachedPayload.children[0].isLoading).toBe(true);
+    }
+  });
+
   it("loads inferred Oracle JDBC schemas without requesting empty catalogs", async () => {
     const listDatabases = vi.fn().mockResolvedValue([]);
     const listSchemas = vi.fn().mockResolvedValue(["ANONYMOUS", "DBX_TEST", "SYS", "SYSTEM"]);
