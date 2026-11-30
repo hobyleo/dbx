@@ -8,18 +8,18 @@
 
 ## 1. 阅读范围与当前状态
 
-本文件依据当前 Git 差异、源代码和项目文档整理。此轮只整理文档，没有运行应用测试、访问真实数据库、重新生成安装包或验证升级安装。
+本文件依据当前 Git 差异、源代码和项目文档整理。2026-11-30 本轮完成了上游 main 合并、定制回归测试、最小安装包构建与解包验证；真实 ASE 数据库、GUI 安装与覆盖升级仍未验证。
 
 | 项目 | 本次核对结果 |
 | --- | --- |
 | 当前分支 | `dev` |
-| 当前提交 | `bf22389a3`，复用 Windows 安装包编译缓存 |
-| 定制对比基线 | 本地远程跟踪引用 `origin/main`，提交 `b58360530` |
-| 本地 main | `0c30c6ea5`，落后本地保存的 origin/main 61 个提交，不宜直接用于本次定制统计 |
+| 当前提交 | `4a0da6ef9`，合并上游 main 并同步 JDBC 插件 0.1.57 |
+| 定制对比基线 | `origin/main`，提交 `a9c497363` |
+| 本地 main | `a9c497363`，已快进到 origin/main |
 | 当前远程配置 | `origin = https://github.com/hobyleo/dbx.git` |
-| 定制差异规模 | 文档更新前，`origin/main` 到 `dev` 为 62 个文件，新增 1929 行、删除 200 行 |
-| 基线时效 | 本次未执行 fetch；以上不是对互联网最新上游状态的声明 |
-| 原有工作区状态 | `crates/dbx-core/assets/database-drivers.manifest.json`、`src-tauri/Cargo.toml` 显示修改，但内容 diff 为空；本次保留 |
+| 定制差异规模 | 本文档更新前，`origin/main` 到 `dev` 为 63 个文件，新增 2260 行、删除 316 行 |
+| 基线时效 | 2026-11-30 已 fetch，基线为 `a9c497363` |
+| 原有工作区状态 | 合并前两个文件仅有换行标记；确认内容一致后已清除，工作区干净 |
 
 “已实现”表示当前代码存在对应逻辑，不等于已经完成全部实际环境验收。合并进来的上游功能不作为本项目独有定制统计。
 
@@ -159,7 +159,7 @@ export const OFFICIAL_UPDATE_POLICY = {
 
 ## 4. 关键版本与提交
 
-当前核对的插件版本为 `0.1.56`，jTDS 为 `1.3.1`；运行时锁要求 Windows x64 Eclipse Temurin `21.0.13+9-LTS`。这些是当前仓库值，不是永远固定的版本要求。
+当前核对的插件版本为 `0.1.57`（随上游合并提升，含 Sybase 定制），jTDS 为 `1.3.1`；运行时锁要求 Windows x64 Eclipse Temurin `21.0.13+9-LTS`。这些是当前仓库值，不是永远固定的版本要求。
 
 | 提交 | 内容 |
 | --- | --- |
@@ -169,6 +169,7 @@ export const OFFICIAL_UPDATE_POLICY = {
 | `5467de07f` | 合并上游并保留 Sybase 和 Windows 定制 |
 | `cf85e54c4` | 合并上游并修复持久化 schema 加载状态 |
 | `bf22389a3` | Windows 安装包编译缓存复用 |
+| `4a0da6ef9` | 合并上游 `a9c497363`，同步插件版本与运行时锁到 0.1.57 |
 
 版本联动检查至少覆盖 `plugins/jdbc/build.gradle`、`plugins/jdbc/manifest.json`、`scripts/windows-runtime.lock.json` 和 `docs/windows-custom-runtime.md`。无 Git 文本冲突不代表版本和行为一致。
 
@@ -215,6 +216,8 @@ pnpm install --frozen-lockfile
 ```
 
 目录需按本机环境调整。省略 `-Build` 只准备打包配置与资源。安装包输出位于 `target/release/bundle/nsis/`；不要将文档中的旧版本 EXE 名称当成本次构建结果。重复构建可复用输出目录；必要时加 `-Verbose` 查看构建诊断。
+
+缓存复用要点：本次 0.6.76 构建使用 `runtime-4a0da6ef9` 输入。若直接调用 `pnpm exec tauri build --bundles nsis --config target/custom-runtime/windows-minimal/tauri-minimal.conf.json`，必须保持 `VCINSTALLDIR`、`VSCMD_ARG_TGT_ARCH` 与已有 release 指纹一致，并提供 VS 的 `LIB`/`INCLUDE`；否则要么重跑 `openssl-sys`，要么在链接阶段报找不到 `kernel32.lib`。
 
 ### 5.4 验证实际安装包
 
@@ -282,7 +285,15 @@ select @@version as ase_version,
 
 ### 6.4 验证状态说明
 
-本次确认的是实现、代码位置和操作入口，以上复验项未在本轮执行，不能将复选框当作历史失败记录，也不能默认为已通过。此前存在真实 ASE 基础查询及历史安装包验证记录，但它们不等于当前提交、当前 EXE 已验收。本文件不将历史测试数量作为当前版本通过证据。
+2026-11-30 本轮验证结果：
+
+- 定制前端回归 16 个 spec、410 个用例通过；`scripts/build-desktop-preserve.test.mjs` 通过；`pnpm typecheck` 通过。
+- JDBC 插件 `SybaseDriverQuirksTest`、`DbxJdbcPluginTest`：Gradle BUILD SUCCESSFUL（3 分 09 秒）。
+- `cargo test -p dbx-core --no-default-features --features sqlite-bundled local_plugin_status_validates_installation_without_release_metadata` 通过（debug profile 冷编译 15 分 56 秒）。
+- 最小安装包 `DBX_0.6.76_x64-setup.exe`（46,004,415 字节，SHA-256 `97afeb72dff2c251918a8a5c0b2c6724c08f8402ce87a7d6d7f280c81eaeae13`）构建成功；`verify-windows-minimal.ps1` 通过全部检查：干净安装、可迁移 Maven 路径、重复初始化、损坏驱动修复、无 Java 与离线 WebView2、损坏 payload 拒绝。
+- 编译缓存复用有效：release 编译 10 分 33 秒，日志中未出现 `Compiling openssl-sys`。
+
+以上自动化与解包验证不等于真实 ASE 连接、GUI 安装或覆盖升级已验收；6.2 和 6.3 中的人工复验项仍需在目标环境执行。
 
 ## 7. 合并上游时的维护要求
 
@@ -319,7 +330,7 @@ git merge-base origin/main dev
 | Windows 覆盖升级 | 需要真实安装验证；检查脚本或解包成功不足以证明升级过程无问题 |
 | 重复打包缓存 | 已实现稳定输入；工具链、特性、依赖、源码变化仍可能正常触发长时间编译 |
 | 现有开发文档 | `docs/sybase-ase-development.md` 含较早的开发安装叙述；精简包是否内置 jTDS 以当前打包脚本及 windows-custom-runtime.md 为准 |
-| 原有工作区标记 | 两个文件内容 diff 为空但仍显示修改，本轮未清理 |
+| 原有工作区标记 | 合并前确认两个文件仅有换行标记，已清除 |
 
 推荐接手顺序：先检查 Git 状态和基线，再阅读本文件第 3 节相关模块，随后运行对应测试，最后按发布目标完成真实 ASE 与实际安装包验证。
 
