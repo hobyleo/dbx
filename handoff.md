@@ -1,116 +1,331 @@
-# 🤝 Context Handoff
+# DBX 定制版交接文档
 
-## Meta
-- **exported_at**: 2026-07-24T21:38:36.3992945+08:00
-- **exported_from**: opencode
-- **session_id**: a8f3c1
+更新日期：2026-11-30
 
-## Project
-- **name**: dbx
-- **stack**: Rust, TypeScript, Vue 3, Tauri, Axum, PNPM
-- **root**: D:\Developments\jetbrains\workspace\rust\dbx
-- **package_manager**: pnpm
+项目目录：`D:\code\dbx`
 
-## Current Task
-We are finishing the review-driven stabilization of the Schema Diff and synchronization tool. The main active blocker is in `crates/dbx-core/src/query.rs`, specifically `execute_schema_diff_deploy`, which currently distinguishes `committed`, `rolled_back`, and `mixed`, but still needs a stronger DDL atomicity model based on both target database behavior and SQL type semantics. This affects the Desktop and Web deploy flow exposed through `src-tauri/src/commands/query.rs`, `crates/dbx-web/src/routes/query.rs`, and the frontend orchestration in `apps/desktop/src/components/diff/SchemaDiffDialog.vue`. In parallel, we documented the overall problem and optimization plan in a new requirements doc and completed a long-term DDL architecture refactor that introduced `DdlDialectProfile` and `type_rewrite` for cross-database DDL generation.
+交接主题：当前 dev 分支相对已同步上游的定制功能、维护边界、构建和验证流程。
 
-## Progress
-- [x] Merged latest `origin/main` into local `main`, then merged local `main` into local `cmp`
-- [x] Preserved cmp branch functionality after merge, including schema-diff deploy and rollback completeness changes
-- [x] Replaced fake per-statement 2PC deploy path with `execute_schema_diff_deploy` single-connection deploy result flow
-- [x] Unified Schema Diff DDL panel execution and deploy-review confirmation through the same guarded frontend path (`executeDeploySql`)
-- [x] Added structured rollback completeness fields: `rollbackCompleteness` and `missingRollbackObjects`
-- [x] Blocked incomplete rollback execution in the frontend UI (button disable + toast + confirm-dialog gate)
-- [x] Fixed `two_phase_commit` mixed-status logic to avoid re-running `commit()` as a probe
-- [x] Added `detectTableRenames` option and separated table-rename detection from column rename detection
-- [x] Aligned Schema Diff field mapping type source with table structure editor using `listDataTypes(connectionId, database)` + `getDataTypeOptions(dbType)`
-- [x] Introduced `crates/dbx-core/src/sql_dialect/ddl_profile.rs`
-- [x] Introduced `crates/dbx-core/src/sql_dialect/type_rewrite.rs`
-- [x] Migrated CREATE/ALTER table, index, FK, comment, trigger, rename, and permission SQL generation onto profile/type-rewrite driven behavior
-- [x] Reworked MySQL -> Access CREATE TABLE generation to use Access-compatible types and `COUNTER`
-- [x] `execute_schema_diff_deploy` classifies atomicity by DB capability (`CAP_TRANSACTIONAL_DDL`) + SQL risk + transactional path
-- [x] Unit tests cover MySQL/Oracle partial DDL failure → `mixed` + executed_count, Postgres → `rolled_back` + 0
-- [x] Frontend `deployTxResult` maps mixed/rolled_back with executedCount/statementCount
-- [x] Merged main into cmp; fixed functional-index test 10-arg call site
-- [ ] Optionally finish template-level profile datafication for function / sequence / rule / owner SQL shapes
-- [ ] Live DB e2e for deploy partial-failure (optional; unit/web structured tests already present)
+## 1. 阅读范围与当前状态
 
-## Active Files
-- `handoff.md` — this handoff document for the next AI
-- `需求问题/2026年7月24日-结构比对与同步工具-问题与优化方案.md` — new problem statement and optimization plan based on current code
-- `crates/dbx-core/src/query.rs` — `SchemaDiffDeployResult` and `execute_schema_diff_deploy`; current blocker lives here
-- `src-tauri/src/commands/query.rs` — Tauri deploy endpoint now delegates to `execute_schema_diff_deploy`
-- `crates/dbx-web/src/routes/query.rs` — Web deploy route now delegates to `execute_schema_diff_deploy`; includes tests
-- `crates/dbx-core/src/two_phase_commit.rs` — mixed / rolled_back logic no longer probes by re-calling `commit()`
-- `crates/dbx-core/src/schema_diff.rs` — main schema diff DDL generation path; profile-driven create/alter/index/fk/comment/trigger logic
-- `crates/dbx-core/src/script_generator.rs` — idempotent wrapper and lock-timeout behavior now profile-driven
-- `crates/dbx-core/src/sql_dialect.rs` — exports for new ddl_profile and type_rewrite modules
-- `crates/dbx-core/src/sql_dialect/ddl_profile.rs` — target `DatabaseType` profile registry and DDL behavior knobs
-- `crates/dbx-core/src/sql_dialect/type_rewrite.rs` — type rewrite pipeline and auto-increment helpers
-- `apps/desktop/src/components/diff/SchemaDiffDialog.vue` — unified protected deploy flow, rollback completeness handling, field mapping dialog wiring
-- `apps/desktop/src/components/diff/SchemaDiffDdlPanel.vue` — rollback incomplete banner and execution block props
-- `apps/desktop/src/components/diff/SchemaDiffDeployStep.vue` — deploy-step rollback incomplete banner and disabled deploy state
-- `apps/desktop/src/lib/schema/deployTxResult.ts` — deploy result status/message mapping including `mixed` and `rolled_back`
-- `apps/desktop/src/lib/schema/__tests__/deployTxResult.spec.ts` — frontend unit tests for deploy result interpretation
-- `apps/desktop/src/lib/schema/schemaDiff.ts` — frontend types for `SchemaDiffPreparation`, rollback completeness, and missing rollback objects
-- `apps/desktop/src/components/diff/FieldMappingPanel.vue` — field mapping types now use the same live/static source strategy as table structure editor
-- `apps/desktop/src/components/diff/FieldMappingDialog.vue` — passes source/target connection and database context into field mapping panel
-- `apps/desktop/src/types/database.ts` — expanded frontend deploy result / transaction fields
-- `apps/desktop/src/i18n/locales/en.ts` — new rollback incomplete strings and detect-table-renames strings
-- `apps/desktop/src/i18n/locales/zh-CN.ts` — Chinese strings for rollback incomplete and table rename detection
-- `apps/desktop/src/i18n/locales/zh-TW.ts` — same strings for Traditional Chinese
-- `apps/desktop/src/i18n/locales/es.ts` — same strings for Spanish
-- `apps/desktop/src/i18n/locales/it.ts` — same strings for Italian
-- `apps/desktop/src/i18n/locales/ja.ts` — same strings for Japanese
-- `apps/desktop/src/i18n/locales/pt-BR.ts` — same strings for Brazilian Portuguese
-- `crates/dbx-web/src/state.rs` — added `WebState::for_tests` helper to avoid missing new fields in scattered test fixtures
-- `crates/dbx-web/src/routes/connection.rs` — updated tests to use `WebState::for_tests`
-- `crates/dbx-web/src/routes/mongo.rs` — updated tests to use `WebState::for_tests`
-- `crates/dbx-core/tests/api_contract_verification.rs` — full options initializer updated with `detect_table_renames`
-- `crates/dbx-core/tests/bidirectional_diff_e2e.rs` — rename detection test updated to enable table rename detection explicitly
+本文件依据当前 Git 差异、源代码和项目文档整理。此轮只整理文档，没有运行应用测试、访问真实数据库、重新生成安装包或验证升级安装。
 
-## Blocker
-PR #3861 owner review items (2PC fake prepare, structured rollback, status mapping) are implemented on `cmp`.
-Residual risk: no live MySQL/Oracle integration test against a real server for partial DDL failure; classification is covered by pure unit tests + web structured endpoint tests.
-GitHub still may show `mergeable_state: dirty` until rechecked after push.
+| 项目 | 本次核对结果 |
+| --- | --- |
+| 当前分支 | `dev` |
+| 当前提交 | `bf22389a3`，复用 Windows 安装包编译缓存 |
+| 定制对比基线 | 本地远程跟踪引用 `origin/main`，提交 `b58360530` |
+| 本地 main | `0c30c6ea5`，落后本地保存的 origin/main 61 个提交，不宜直接用于本次定制统计 |
+| 当前远程配置 | `origin = https://github.com/hobyleo/dbx.git` |
+| 定制差异规模 | 文档更新前，`origin/main` 到 `dev` 为 62 个文件，新增 1929 行、删除 200 行 |
+| 基线时效 | 本次未执行 fetch；以上不是对互联网最新上游状态的声明 |
+| 原有工作区状态 | `crates/dbx-core/assets/database-drivers.manifest.json`、`src-tauri/Cargo.toml` 显示修改，但内容 diff 为空；本次保留 |
 
-## Key Decisions
-- The table structure editor must **not** be modified further in this task.
-- Schema Diff field mapping must use the same type source strategy as table structure editor: `listDataTypes(connectionId, database)` plus `getDataTypeOptions(dbType)` fallback.
-- Do **not** revert to `listDialectDataTypes` for field mapping dropdowns.
-- Cross-database DDL generation must be driven by `DdlDialectProfile` + `type_rewrite`, not by scattered `if Access` / `if Mysql` / `if SqlServer` branches in generators.
-- `profile_for(DatabaseType)` is the only acceptable place to register target-database-specific DDL behavior.
-- Incomplete rollback must remain structurally represented (`rollbackCompleteness`, `missingRollbackObjects`) and blocked in the UI.
-- Schema Diff deploy execution paths must remain unified through a single protected frontend flow using `executeWithProductionSqlGuard`.
-- `two_phase_commit` must never determine partial commit state by re-running `commit()`.
+“已实现”表示当前代码存在对应逻辑，不等于已经完成全部实际环境验收。合并进来的上游功能不作为本项目独有定制统计。
 
-## Environment
-- Runtime version: not fully verified locally; Rust workspace compile on this Windows host is limited by missing OpenSSL/Perl toolchain for some crates
-- Relevant env vars: GitHub Actions workflow issues referenced `I18N_BOT_TOKEN`; local work did not rely on it
-- Dev command: `pnpm check` for frontend; Rust checks typically via `cargo check` / `cargo test`
-- Package manager: `pnpm`
-- Platform: Windows local development, CI issues referenced Linux runners
-- Known local limitation: `cargo check` for the full workspace can fail or hang due to OpenSSL build prerequisites (`perl` missing) on this machine
+## 2. 项目结构与运行方式
 
-## Next Steps
-1. Push latest `cmp` and re-request review on PR #3861 with a short reply mapping each review point to commits.
-2. Optionally add live MySQL/Oracle partial-DDL e2e if CI has those services.
-3. Optional architecture cleanup: move function/sequence/rule/owner templates fully into `DdlDialectProfile` data.
+| 目录 | 作用 |
+| --- | --- |
+| `apps/desktop/src/` | Vue 3 / TypeScript 前端，桌面与 Web 共享的交互和状态逻辑 |
+| `src-tauri/` | Tauri 桌面壳、桌面命令、安装包资源初始化 |
+| `crates/dbx-core/` | 数据库连接、查询、元数据和 JDBC 公共逻辑 |
+| `crates/dbx-web/` | Web 后端及 HTTP 接口 |
+| `plugins/jdbc/` | 本次 Sybase 定制所修改的 Java JDBC 插件 |
+| `agents/` | 其他数据库代理工程；不要与 plugins/jdbc 的测试入口混淆 |
+| `scripts/` | 定制运行时准备、Windows 打包、验证和缓存优化脚本 |
+| `docs/` | 开发和运行时说明 |
 
-## For the Next AI
-- Read all Active Files before doing anything.
-- Do NOT change Key Decisions without flagging first.
-- Start from `crates/dbx-core/src/query.rs`; that is the last review blocker that is still not fully solved.
-- Treat the new DDL profile architecture as the canonical direction; do not reintroduce scattered database-specific generator branches.
-- Do not touch table structure editor code.
-- Use the requirements doc in `需求问题/2026年7月24日-结构比对与同步工具-问题与优化方案.md` as the planning baseline.
+当前 `.nvmrc` 为 Node.js `22.23.3`，仓库指南要求 pnpm `10.34.7`、Rust >= `1.88`，JDBC 插件使用 Java 21。Windows 原生构建还需 Visual Studio x64 C++ 工具链及 Perl。
 
----
+常用入口：`pnpm dev:tauri`；Web 开发分别使用 `pnpm dev:web` 和 `pnpm dev:backend`。前端检查使用 `pnpm build:checked` 或完整的 `pnpm check`。
 
-✅ handoff.md written to project root.
-Switch to your next tool and run /handoff-load to continue.
+## 3. 定制化改动详细清单
 
-Summary:
-- Task: finalize Schema Diff deploy correctness and long-term DDL profile architecture
-- Next step: replace pool-kind DDL atomicity heuristic with database+SQL semantic classification in execute_schema_diff_deploy
-- Blocker: MySQL/Oracle and other non-transactional DDL paths may still report rolled_back too optimistically
+### 3.1 Sybase ASE 12 基础支持
+
+1. 在 SQL 分类注册 `Sybase ASE (jTDS)`，内部配置标识为 `sybase-ase`，使用通用 JDBC 连接类型。
+2. 增加 jTDS 1.3.1 托管驱动，Maven 坐标为 `net.sourceforge.jtds:jtds:1.3.1`，驱动类为 `net.sourceforge.jtds.jdbc.Driver`。
+3. 保留已有配置中显式指定本地 jTDS JAR 的优先级，便于沿用已经验证可用的驱动。
+4. 修正 Sybase 与 SQL Server 的识别：二者共用 jTDS 驱动类，但 Sybase URL 不应启用 SQL Server 专属元数据逻辑。
+5. Sybase 保持通用 JDBC 方言，使用 JDBC 元数据及带所有者的对象名，避免套用 ASE 12 不支持的现代分页 SQL。
+6. 读取 schema 前切换 JDBC catalog，使 jTDS 的旧版 `getSchemas()` 从目标数据库读取所有者。
+7. 分页继续通过结果集跳行实现，并对 SELECT 设置“偏移量 + 页大小 + 1”上限。多取的一行用于判断下一页，避免关闭结果集时继续读取大量未消费的数据。
+8. 行数限制仅作用于匹配的 SELECT；jTDS 的 ROWCOUNT 会影响写语句，维护时不能将此限制无条件应用于所有 SQL。
+
+主要代码：
+
+- [Sybase 配置和托管驱动定义](apps/desktop/src/lib/database/sybaseConnection.ts)
+- [产品配置注册](apps/desktop/src/lib/database/jdbcProductProfiles.ts)
+- [托管驱动注册](apps/desktop/src/lib/database/managedJdbcDrivers.ts)
+- [方言识别](apps/desktop/src/lib/database/jdbcDialect.ts)
+- [JDBC 插件实现](plugins/jdbc/src/main/java/app/dbx/jdbc/DbxJdbcPlugin.java)：`isSqlServerConnection`、`applySybaseRowLimit`、schema/catalog 读取路径
+
+边界：当前定位是 ASE 12 基础连接、对象浏览及查询适配。深分页仍可能慢，应结合筛选和稳定排序；高级 DDL 编辑、存储过程脚本及完整事务行为不能仅凭此实现宣布全面兼容。
+
+### 3.2 Sybase 连接表单
+
+- 采用类似 MySQL 的主机、端口、用户名、密码、数据库布局。
+- 新建默认主机 `127.0.0.1`，端口 `5000`，数据库留空，默认参数 `TDS=5.0;charset=cp936`。
+- 提供可选 JDBC URL。手填 URL 时，相应结构化目标字段禁用，URL 中的协议和字符集优先。
+- 保存或测试时生成完整 JDBC URL，使旧插件仍能使用。
+- 在 `external_config.sybase_form` 保存表单模式和参数，重新编辑时还原用户选择；旧版完整 URL 配置继续按 URL 模式处理。
+- 校验主机、端口范围和数据库名，并处理 IPv6 主机形式。
+- Sybase 表单隐藏驱动类、JAR 和 classpath 控件；其他 JDBC 连接通过抽出的 `JdbcDriverFields.vue` 保留这些配置。
+- 补充简体中文、繁体中文、英文文案，以及 TDS、charset 参数说明。
+
+主要代码：[ConnectionDialog.vue](apps/desktop/src/components/connection/ConnectionDialog.vue)、[sybaseConnectionForm.ts](apps/desktop/src/lib/database/sybaseConnectionForm.ts)、[JdbcDriverFields.vue](apps/desktop/src/components/connection/JdbcDriverFields.vue)、[connectionParameterCatalog.ts](apps/desktop/src/lib/connection/connectionParameterCatalog.ts)。
+
+维护约束：不能把结构化参数默认值强行覆盖到手填 URL；不能因界面隐藏驱动字段而破坏旧配置中的本地驱动路径。
+
+### 3.3 JDBC 连接前检查及 Java 准备
+
+- JDBC 产品运行时和 JDBCX 就绪检查传入 `jdbcPluginStatus(false)`，只检查本地插件安装及协议兼容状态，避免连接前等待外部版本服务器。
+- 桌面命令支持 `checkUpdates`，Web 状态接口支持 `check_updates=false`。
+- 驱动管理和显式更新检查仍可读取远端版本信息；这里没有将所有网络请求禁用。
+- 定制桌面包在 JDBC 使用前准备 Java。已有兼容运行时则复用，没有时下载托管 Java 21；显式系统/自定义 Java 设置得到尊重。
+- Sybase 在开始前端连接超时计时之前准备运行时，准备完成后再次检查连接是否已被取消。
+- Web 的 `ensureBundledJdbcRuntime` 是空实现，不使用桌面安装包资源。
+
+主要代码：[jdbcProductProfile.ts](apps/desktop/src/lib/database/jdbcProductProfile.ts)、[jdbcxBuiltinDriver.ts](apps/desktop/src/lib/database/jdbcxBuiltinDriver.ts)、[公共 JDBC 状态读取](crates/dbx-core/src/connection/jdbc.rs)、[桌面命令](src-tauri/src/commands/plugins.rs)、[Web 接口](crates/dbx-web/src/routes/jdbc.rs)、[connectionStore.ts](apps/desktop/src/stores/connectionStore.ts)、[bundled_jdbc.rs](src-tauri/src/bundled_jdbc.rs)。
+
+### 3.4 官方更新保护
+
+统一开关位于 [officialUpdatePolicy.ts](apps/desktop/src/lib/updates/officialUpdatePolicy.ts)：
+
+```ts
+export const OFFICIAL_UPDATE_POLICY = {
+  app: false,
+  jdbc: false,
+} as const;
+```
+
+具体行为：
+
+- 客户端更新器停用官方更新流程。
+- 工具栏隐藏客户端更新入口；设置隐藏客户端、JDBC 更新项。
+- 更新中心隐藏客户端页签、官方历史版本回退入口和 JDBC 更新页签。
+- JDBC 更新不计入提示数量，批量更新跳过 JDBC，驱动管理器阻止已安装 JDBC 插件被官方安装路径覆盖。
+- 其他驱动、MCP 和市场插件继续使用各自的更新能力。
+
+涉及文件：[useAppUpdater.ts](apps/desktop/src/composables/useAppUpdater.ts)、[useComponentUpdates.ts](apps/desktop/src/composables/useComponentUpdates.ts)、[DriverStoreDialog.vue](apps/desktop/src/components/config/DriverStoreDialog.vue)、[UpdateDialog.vue](apps/desktop/src/components/layout/UpdateDialog.vue)、[EditorSettingsDialog.vue](apps/desktop/src/components/editor/EditorSettingsDialog.vue)、[AppToolbar.vue](apps/desktop/src/components/layout/AppToolbar.vue)。
+
+这是应用正常更新流程的保护策略，不应描述为后端安装接口的安全隔离机制。若将来启用更新，先建立能够分发定制客户端和定制插件的发布流程，再重新评估开关。
+
+### 3.5 界面精简
+
+- 删除工具栏 GitHub 按钮、折叠菜单入口及相关事件绑定。
+- 删除工具栏可见性设置中的 GitHub 选项。
+- 删除设置中的 QQ、Discord、微信、飞书、GitHub、官方文档卡片。
+- 删除设置页嵌入的 `ChangelogPanel`；更新中心仍保留 changelog 页签。
+
+主要代码：[App.vue](apps/desktop/src/App.vue)、[AppToolbar.vue](apps/desktop/src/components/layout/AppToolbar.vue)、[EditorSettingsDialog.vue](apps/desktop/src/components/editor/EditorSettingsDialog.vue)、[settingsSearch.ts](apps/desktop/src/lib/settings/settingsSearch.ts)。
+
+范围仅为这些界面入口，不代表整个项目的品牌、许可证、文档或外部链接被统一移除。
+
+### 3.6 连接树缓存转圈修复
+
+问题：树节点缓存可能携带 `isLoading: true`，重新载入后出现表已经显示但加载动画持续转动。
+
+处理：`stripTreeNodeExpansionState` 在生成缓存副本时清除 `isExpanded` 和 `isLoading`，递归处理子节点；不直接修改当前树上的真实请求状态。
+
+主要代码：[connectionStore.ts](apps/desktop/src/stores/connectionStore.ts)。回归测试：[connectionStore.metadataLoading.spec.ts](apps/desktop/src/stores/__tests__/connectionStore.metadataLoading.spec.ts)。
+
+维护时同时检查保存和恢复缓存的行为，不能通过清空活动树的加载状态来掩盖问题。
+
+### 3.7 Windows 精简安装包与资源初始化
+
+精简包包含定制 JDBC 插件、jTDS 1.3.1 和许可说明。不包含 Java 镜像、JDK/JRE 或离线 WebView2 安装器；缺少这些运行时的电脑仍可能需要联网下载。
+
+启动时在插件会话建立前导入 `custom-jdbc/jdbc-offline.zip`，使用 `runtime.json` 校验 SHA-256。已有文件一致则保留，缺失或损坏则恢复。Maven 驱动清单使用目标电脑上的路径，不携带开发机保存的连接或凭据。
+
+主要代码：[bundled_jdbc.rs](src-tauri/src/bundled_jdbc.rs)、[lib.rs](src-tauri/src/lib.rs)、[main.rs](src-tauri/src/main.rs)、[connection.rs](src-tauri/src/commands/connection.rs)。
+
+验证入口 `--verify-bundled-jdbc` 使用临时驱动目录，可验证初次部署、路径可迁移、重复初始化和损坏驱动修复。它不连接真实数据库，也不替代 GUI 安装测试。
+
+### 3.8 构建、依赖准备与缓存优化
+
+| 文件 | 责任 |
+| --- | --- |
+| [prepare-windows-runtime.ps1](scripts/prepare-windows-runtime.ps1) | 准备并校验完整发布输入，包括插件、jTDS、Java、离线 WebView2、许可和文件清单 |
+| [windows-runtime.lock.json](scripts/windows-runtime.lock.json) | 锁定 Java 要求、JDBC 插件版本、下载地址及 SHA-256 |
+| [build-windows-minimal.ps1](scripts/build-windows-minimal.ps1) | 从已校验输入筛选精简资源，生成 Tauri 配置并可执行 NSIS 打包 |
+| [verify-windows-minimal.ps1](scripts/verify-windows-minimal.ps1) | 用 7-Zip 解开实际安装包并执行内置验证，检查精简包没有 Java 和离线 WebView2 |
+| [build-desktop-preserve.mjs](scripts/build-desktop-preserve.mjs) | 前端构建到临时目录后同步到 dist，保留相同文件时间戳、更新变化文件并移除过期文件 |
+
+构建优化包括：固定 Visual Studio x64 环境；稳定资源路径 `target/custom-runtime/windows-minimal-resources/`；ZIP 顺序和时间戳确定化；资源及元数据不变时不重写。这样可以减少 Tauri 嵌入资源和 OpenSSL 等依赖的无效重编译。
+
+完整运行时准备目录可以包含 Java；最终精简安装包不包含 Java。这两个阶段必须分开描述和验证。不要在同一 checkout 并发构建多个安装包，因为输出配置引用共享的当前资源目录。
+
+## 4. 关键版本与提交
+
+当前核对的插件版本为 `0.1.56`，jTDS 为 `1.3.1`；运行时锁要求 Windows x64 Eclipse Temurin `21.0.13+9-LTS`。这些是当前仓库值，不是永远固定的版本要求。
+
+| 提交 | 内容 |
+| --- | --- |
+| `5ee8ee978` | ASE 12 基础查询、更新保护及相关定制 |
+| `39d7f1cc9` | Sybase 表单简化、统一 MySQL 风格布局 |
+| `a70fe38f8` | Windows 精简安装包与内置 JDBC 运行时 |
+| `5467de07f` | 合并上游并保留 Sybase 和 Windows 定制 |
+| `cf85e54c4` | 合并上游并修复持久化 schema 加载状态 |
+| `bf22389a3` | Windows 安装包编译缓存复用 |
+
+版本联动检查至少覆盖 `plugins/jdbc/build.gradle`、`plugins/jdbc/manifest.json`、`scripts/windows-runtime.lock.json` 和 `docs/windows-custom-runtime.md`。无 Git 文本冲突不代表版本和行为一致。
+
+## 5. 构建操作说明
+
+以下命令是交接操作指引，本次没有执行。PowerShell 工作目录默认是项目根目录。
+
+### 5.1 准备依赖
+
+```powershell
+pnpm install --frozen-lockfile
+```
+
+先确认 Node、pnpm、Rust、Java 21、Visual Studio x64 工具链、Perl 和 7-Zip 可用。安装依赖或运行生成脚本后检查 Git 差异，避免将生成噪声误当作业务改动。
+
+### 5.2 完整运行时输入
+
+```powershell
+.\scripts\prepare-windows-runtime.ps1 -JdkHome 'C:\tools\temurin-21'
+.\scripts\prepare-windows-runtime.ps1 -VerifyOnly
+```
+
+示例 JDK 路径需替换为实际路径，并满足锁文件要求。默认输出为 `target/custom-runtime/windows-x64/`，下载缓存为 `target/custom-runtime-cache/`。准备流程生成源码摘要、文件 SHA-256 和 smoke-check 结果。
+
+注意：当前准备脚本直接调用 JDBC Gradle wrapper，wrapper 指向 Gradle 9.9.2。此前本机工作约定使用已缓存的 Gradle 9.8.2，避免再次下载 9.9.2；该本机约定不是当前脚本自动实现的功能。复用该流程时，先确认缓存，再将准备流程中的 Gradle 调用适配到已确认的本地可执行文件，不能直接宣称上面命令会自动使用 9.8.2。
+
+源码或锁文件变化后使用新的准备目录，不能继续把旧输入认作当前构建输入：
+
+```powershell
+.\scripts\prepare-windows-runtime.ps1 -JdkHome 'C:\tools\temurin-21' -OutputDirectory .\target\custom-runtime\candidate-2
+.\scripts\prepare-windows-runtime.ps1 -VerifyOnly -OutputDirectory .\target\custom-runtime\candidate-2
+```
+
+### 5.3 生成精简安装包
+
+```powershell
+.\scripts\build-windows-minimal.ps1 -Build
+```
+
+指定输入及 Perl 路径的示例：
+
+```powershell
+.\scripts\build-windows-minimal.ps1 -RuntimeDirectory .\target\custom-runtime\candidate-2 -PerlDirectory 'D:\devtools\strawberry-perl\perl\bin' -Build
+```
+
+目录需按本机环境调整。省略 `-Build` 只准备打包配置与资源。安装包输出位于 `target/release/bundle/nsis/`；不要将文档中的旧版本 EXE 名称当成本次构建结果。重复构建可复用输出目录；必要时加 `-Verbose` 查看构建诊断。
+
+### 5.4 验证实际安装包
+
+```powershell
+.\scripts\verify-windows-minimal.ps1 -InstallerPath 'D:\code\dbx\target\release\bundle\nsis\DBX_<实际版本>_x64-setup.exe'
+```
+
+替换实际文件名。脚本默认使用 `%ProgramFiles%\7-Zip\7z.exe`，可通过 `-SevenZip` 指定。显式指定 `-OutputDirectory` 时必须选择尚不存在的目录。
+
+资源检查通过后，仍需独立完成干净 Windows 安装、覆盖升级、首次 Java 准备和实际数据库连接验证。
+
+## 6. 测试入口和验收清单
+
+### 6.1 自动化检查
+
+定制前端的关键测试可按以下范围运行：
+
+```powershell
+pnpm exec vitest run apps/desktop/src/lib/__tests__/database/sybaseConnection.spec.ts apps/desktop/src/lib/__tests__/database/sybaseConnectionForm.spec.ts apps/desktop/src/lib/__tests__/database/jdbcProductProfile.spec.ts apps/desktop/src/lib/__tests__/database/jdbcxBuiltinDriver.spec.ts apps/desktop/src/lib/__tests__/database/managedJdbcDrivers.spec.ts
+pnpm exec vitest run apps/desktop/src/lib/backend/__tests__/jdbcPluginStatus.spec.ts apps/desktop/src/lib/connection/connectionParameterCatalog.spec.ts apps/desktop/src/stores/__tests__/connectionStore.metadataLoading.spec.ts apps/desktop/src/stores/__tests__/connectionStore.timeout.spec.ts
+pnpm exec vitest run apps/desktop/src/composables/__tests__/useAppUpdater.spec.ts apps/desktop/src/composables/__tests__/useComponentUpdates.spec.ts apps/desktop/src/components/layout/UpdateDialog.spec.ts apps/desktop/src/components/layout/__tests__/AppToolbar.updateEntry.spec.ts
+node --test scripts/build-desktop-preserve.test.mjs
+cargo test -p dbx-core --no-default-features --features sqlite-bundled local_plugin_status_validates_installation_without_release_metadata
+```
+
+更完整的前端覆盖还应包括 `ConnectionDialog.hostTrim.spec.ts`、`AppToolbar.webBranding.spec.ts`、`queryStore.tableDataRefresh.spec.ts`。完整质量检查遵循仓库 `pnpm check`、Rust 检查及测试指南。
+
+JDBC 定制测试位于 `plugins/jdbc/src/test/java/app/dbx/jdbc/`，重点为 `SybaseDriverQuirksTest` 和 `DbxJdbcPluginTest`。若已确认本机缓存 Gradle 路径，可使用：
+
+```powershell
+$jdbcGradle = 'C:\实际缓存路径\gradle-9.8.2\bin\gradle.bat'
+& $jdbcGradle -p plugins/jdbc --offline test --tests app.dbx.jdbc.SybaseDriverQuirksTest --tests app.dbx.jdbc.DbxJdbcPluginTest
+```
+
+这是路径模板；离线模式要求相关依赖已经缓存。不要将 agents 工程的测试结果当作 plugins/jdbc 定制测试结果。
+
+### 6.2 真实 ASE 验收
+
+- [ ] 结构化字段连接与手填 URL 连接均成功；旧连接编辑后不丢失设置。
+- [ ] 指定数据库、切换数据库、dbo 及其他所有者对象读取正确。
+- [ ] 中文查询结果显示正常，确认实际服务器字符集与 cp936 设置匹配。
+- [ ] 带稳定排序的连续分页没有重复或遗漏；大表第一页关闭没有异常长等待。
+- [ ] 查询取消、断开和重连行为正常。
+- [ ] 如业务需要写入、事务、DDL 或存储过程编辑，分别验证，不用只读测试代替。
+
+可用于基础只读检查的示例：
+
+```sql
+select @@version as ase_version,
+       db_name() as current_db,
+       '中文测试' as chinese_text,
+       datalength('中文测试') as text_bytes
+```
+
+### 6.3 Windows 和界面验收
+
+- [ ] 验证实际 EXE 内置的是本次定制插件，且精简包不含 Java 与离线 WebView2。
+- [ ] 首次部署、重复启动、缺失/损坏驱动恢复通过。
+- [ ] 有兼容系统 Java、没有 Java、用户指定 Java 三种场景分别验证。
+- [ ] Java 准备期间取消连接，完成下载后不自动连接。
+- [ ] 干净 Windows 环境安装、缺少 WebView2 场景、旧版本覆盖安装分别验证。
+- [ ] 客户端和 JDBC 官方更新入口隐藏；其他驱动、MCP、插件更新正常。
+- [ ] 连接树缓存恢复后没有残留加载动画。
+- [ ] 未改动内容的重复打包能够复用缓存；修改前端后安装包确实包含新内容。
+
+### 6.4 验证状态说明
+
+本次确认的是实现、代码位置和操作入口，以上复验项未在本轮执行，不能将复选框当作历史失败记录，也不能默认为已通过。此前存在真实 ASE 基础查询及历史安装包验证记录，但它们不等于当前提交、当前 EXE 已验收。本文件不将历史测试数量作为当前版本通过证据。
+
+## 7. 合并上游时的维护要求
+
+1. 先检查当前分支和用户未提交改动；保留用户现场修改。
+2. 确认本次使用的上游基线，不能使用落后的本地 main 统计全部定制。
+3. 预览冲突后再执行实际合并，保留兼容的上游新增功能。
+4. 重点检查更新策略调用点、Sybase 方言识别、JDBC 插件 SELECT 行数限制、catalog 切换、连接表单模式、Java 准备顺序、树缓存清理和 Windows 资源初始化。
+5. JDBC 插件版本更新时同步检查构建版本、manifest、运行时锁和文档，并重新准备带当前源码摘要的运行时输入。
+6. 构建缓存优化不能跳过最新前端构建，也不能使变更后的插件继续使用旧 payload。
+7. 完成相关自动化测试后，按实际变更决定真实数据库和安装包复验范围，分别报告结果。
+
+只读定位命令：
+
+```powershell
+git status --short
+git branch -vv
+git log --oneline origin/main..dev
+git diff --stat origin/main dev
+git diff --name-only origin/main dev
+git merge-base origin/main dev
+```
+
+需要预览指定两条分支的合并冲突时，可用 `git merge-tree --write-tree --name-only dev main`，但必须先确认 main 已是希望合入的版本。该命令不替代业务兼容检查。
+
+## 8. 已知边界和后续优先事项
+
+| 项目 | 状态和下一步 |
+| --- | --- |
+| ASE 基础适配 | 代码已实现；发布时对目标服务器复验连接、中文、元数据、分页和取消 |
+| 高级 ASE 能力 | 未建立完整验收结论；按实际需求补充 DDL、过程和事务测试 |
+| 官方更新保护 | 当前禁用；未来自建更新源后再设计启用和迁移流程 |
+| Gradle 本地流程 | wrapper 9.9.2 与此前缓存 9.8.2 约定不同；先确认本机工具，再执行准备脚本 |
+| Windows 完整离线安装 | 当前精简包不提供缺失 Java/WebView2 时的完全离线能力 |
+| Windows 覆盖升级 | 需要真实安装验证；检查脚本或解包成功不足以证明升级过程无问题 |
+| 重复打包缓存 | 已实现稳定输入；工具链、特性、依赖、源码变化仍可能正常触发长时间编译 |
+| 现有开发文档 | `docs/sybase-ase-development.md` 含较早的开发安装叙述；精简包是否内置 jTDS 以当前打包脚本及 windows-custom-runtime.md 为准 |
+| 原有工作区标记 | 两个文件内容 diff 为空但仍显示修改，本轮未清理 |
+
+推荐接手顺序：先检查 Git 状态和基线，再阅读本文件第 3 节相关模块，随后运行对应测试，最后按发布目标完成真实 ASE 与实际安装包验证。
+
+## 9. 补充资料
+
+- [仓库开发指南](AGENTS.md)
+- [Sybase 开发说明](docs/sybase-ase-development.md)
+- [Windows 定制运行时与打包说明](docs/windows-custom-runtime.md)
+- [运行时版本与校验锁](scripts/windows-runtime.lock.json)
