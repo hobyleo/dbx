@@ -7,7 +7,7 @@
     "architecture": "x86_64",
     "os": "Windows"
   },
-  "jdbcPluginVersion": "0.1.56",
+  "jdbcPluginVersion": "0.1.57",
   "artifacts": [
     {
       "file": "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
