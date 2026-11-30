@@ -130,6 +130,10 @@ export interface CompletionAssistantCandidate {
   data_type?: string | null;
   signature?: string | null;
   routine_id?: string | null;
+  /** For synonyms: the object the synonym resolves to. */
+  target_schema?: string | null;
+  target_name?: string | null;
+  target_type?: string | null;
 }
 
 export interface CompletionAssistantResponse {
@@ -246,8 +250,18 @@ export interface ConnectionConfig {
   production_databases?: string[];
   /** Sidebar presentation only; absent means database/schema rows plus sticky context. */
   production_badge_scope?: ProductionBadgeScope;
+  watermark?: ConnectionWatermarkConfig;
   /** Metadata captured from the latest successful connection test for the saved config. */
   database_info?: DatabaseConnectionInfo;
+}
+
+export type ConnectionWatermarkMode = "auto" | "custom" | "off";
+
+export interface ConnectionWatermarkConfig {
+  mode: ConnectionWatermarkMode;
+  text?: string;
+  font_size?: number;
+  color?: string;
 }
 
 export type ProductionBadgeScope = "connection" | "database" | "table";
