@@ -5,7 +5,7 @@
 The small installer embeds only the custom JDBC plugin, jTDS 1.3.1 and their
 notices. It does not embed the Java image or the WebView2 offline installer.
 Prepare the verified runtime inputs below once, then build from a Windows x64
-Tauri development shell:
+PowerShell window (Node/pnpm, Rust and Perl must be available):
 
 ```powershell
 .\scripts\build-windows-minimal.ps1 -Build
@@ -15,8 +15,32 @@ The generated configuration under `target/custom-runtime/windows-minimal/`
 disables updater signing artifacts and uses WebView2's online bootstrapper.
 Only `custom-jdbc/jdbc-offline.zip` and `custom-jdbc/runtime.json` are bundled.
 The installer is written to `target/release/bundle/nsis/`.
-Use a new `-OutputDirectory` for subsequent preparations, or reuse the generated
-configuration directly with `pnpm exec tauri build --bundles nsis --config <path>`.
+Repeat the same command for subsequent builds; an existing output directory is
+supported. `-Build` initializes the Visual Studio x64 environment consistently
+so OpenSSL does not lose its Cargo cache when switching between ordinary and
+developer shells. If Perl is not on PATH, pass `-PerlDirectory <perl-bin-directory>`.
+Keep the same Rust toolchain, feature flags and native compiler settings between
+builds; changing them correctly invalidates the affected Cargo cache.
+
+The resource inputs live at the stable path
+`target/custom-runtime/windows-minimal-resources/`, even when `-OutputDirectory`
+changes. ZIP entries have deterministic ordering and timestamps; unchanged
+payloads and metadata are not overwritten. Output configurations reference this
+shared, current payload rather than an immutable archive of a previous build.
+Do not run multiple installer builds concurrently in the same checkout.
+
+The minimal config runs `scripts/build-desktop-preserve.mjs`: Vite always builds
+the current frontend into temporary storage, then synchronizes it to `dist/`.
+Identical files retain their timestamps, changed files are replaced and obsolete
+files are removed. This preserves Cargo's embedded-asset cache without risking
+stale frontend output. The regular `pnpm build` command is unchanged.
+
+After this change the first build recompiles the app because the Tauri config
+changed. An unchanged repeat build should reuse the Rust binary; frontend
+generation and NSIS compression still run. Rust/source/dependency changes can
+still require a long release/LTO build. To inspect Cargo's `Fresh`/`Dirty`
+decisions, add `-Verbose` to the same PowerShell build command. This keeps the
+native build environment consistent while enabling Tauri/Cargo diagnostics.
 
 Before plugin sessions start, DBX imports these local assets into the selected
 driver store. Matching files are retained; missing or corrupt files are restored.
