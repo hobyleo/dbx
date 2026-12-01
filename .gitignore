@@ -2,6 +2,7 @@
 openGauss-server/
 node_modules
 .claude/
+.codebuddy/
 .codex/
 .codegraph/
 .cortexkit/
