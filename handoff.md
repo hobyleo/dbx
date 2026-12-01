@@ -1,6 +1,6 @@
 # DBX 定制版交接文档
 
-更新日期：2026-11-30
+更新日期：2026-12-01
 
 项目目录：`D:\code\dbx`
 
@@ -8,12 +8,12 @@
 
 ## 1. 阅读范围与当前状态
 
-本文件依据当前 Git 差异、源代码和项目文档整理。2026-11-30 本轮完成了上游 main 合并、定制回归测试、最小安装包构建与解包验证；真实 ASE 数据库、GUI 安装与覆盖升级仍未验证。
+本文件依据当前 Git 差异、源代码和项目文档整理。2026-12-01 对 `dev` 独有的 12 个提交做了提交信息规范化，并据此重建了安装包（旧历史保存在 `archive/dev-20261201` tag）；真实 ASE 数据库、GUI 安装与覆盖升级仍未验证。
 
 | 项目 | 本次核对结果 |
 | --- | --- |
 | 当前分支 | `dev` |
-| 当前提交 | `4a0da6ef9`，合并上游 main 并同步 JDBC 插件 0.1.57 |
+| 当前提交 | 构建来源 `d43bccc30`；本文档提交后 `dev` 再前进一个文档提交（详见 4.1） |
 | 定制对比基线 | `origin/main`，提交 `a9c497363` |
 | 本地 main | `a9c497363`，已快进到 origin/main |
 | 当前远程配置 | `origin = https://github.com/hobyleo/dbx.git` |
@@ -163,15 +163,31 @@ export const OFFICIAL_UPDATE_POLICY = {
 
 | 提交 | 内容 |
 | --- | --- |
-| `5ee8ee978` | ASE 12 基础查询、更新保护及相关定制 |
-| `39d7f1cc9` | Sybase 表单简化、统一 MySQL 风格布局 |
-| `a70fe38f8` | Windows 精简安装包与内置 JDBC 运行时 |
-| `5467de07f` | 合并上游并保留 Sybase 和 Windows 定制 |
-| `cf85e54c4` | 合并上游并修复持久化 schema 加载状态 |
-| `bf22389a3` | Windows 安装包编译缓存复用 |
-| `4a0da6ef9` | 合并上游 `a9c497363`，同步插件版本与运行时锁到 0.1.57 |
+| `fa2ef454f` | ASE 12 基础查询、更新保护及相关定制 |
+| `2a66f2743` | Sybase 表单简化、统一 MySQL 风格布局 |
+| `021b0693d` | Windows 精简安装包与内置 JDBC 运行时 |
+| `837719159` | 合并上游并保留 Sybase 和 Windows 定制 |
+| `1cc2588ce` | 合并上游并修复持久化 schema 加载状态 |
+| `7a9a5988a` | Windows 安装包编译缓存复用 |
+| `8890f64fa` | 合并上游 `a9c497363`，同步插件版本与运行时锁到 0.1.57 |
+| `d43bccc30` | 提交信息规范化后的 dev 末端（构建来源） |
 
 版本联动检查至少覆盖 `plugins/jdbc/build.gradle`、`plugins/jdbc/manifest.json`、`scripts/windows-runtime.lock.json` 和 `docs/windows-custom-runtime.md`。无 Git 文本冲突不代表版本和行为一致。
+
+### 4.1 提交历史规范化（2026-12-01）
+
+用 `git filter-branch --msg-filter` 重写了 `origin/main..dev` 的 12 个提交信息：统一英文 conventional commits，合并提交统一为 `merge: sync upstream main (<旧版本> -> <新版本>)`。改写前后代码树完全一致（`git diff` 为空），作者与提交日期保留。
+
+| 项目 | 值 |
+| --- | --- |
+| 改写前末端 | `5602305bc`（在已推送的 `62df77fa3` 之上又加了 gitattributes 修复与 skill 门禁两个提交） |
+| 改写后末端 | `d43bccc30` |
+| 旧历史归档 | tag `archive/dev-20261201` → `5602305bc`，已推送 |
+| 发布标记 | tag `v0.6.76-custom.1` |
+
+旧提交只能通过 `archive/dev-20261201` 追溯。2026-11-30 首次构建的安装包内嵌 `sourceCommit=4a0da6ef9`，属于该归档历史；2026-12-01 重建的安装包改为 `sourceCommit=d43bccc30`。
+
+影响：远端 `dev` 已被 force push 替换，其他克隆需要 `git fetch && git reset --hard origin/dev`。
 
 ## 5. 构建操作说明
 
@@ -217,7 +233,7 @@ pnpm install --frozen-lockfile
 
 目录需按本机环境调整。省略 `-Build` 只准备打包配置与资源。安装包输出位于 `target/release/bundle/nsis/`；不要将文档中的旧版本 EXE 名称当成本次构建结果。重复构建可复用输出目录；必要时加 `-Verbose` 查看构建诊断。
 
-缓存复用要点：本次 0.6.76 构建使用 `runtime-4a0da6ef9` 输入。若直接调用 `pnpm exec tauri build --bundles nsis --config target/custom-runtime/windows-minimal/tauri-minimal.conf.json`，必须保持 `VCINSTALLDIR`、`VSCMD_ARG_TGT_ARCH` 与已有 release 指纹一致，并提供 VS 的 `LIB`/`INCLUDE`；否则要么重跑 `openssl-sys`，要么在链接阶段报找不到 `kernel32.lib`。
+缓存复用要点：2026-12-01 重建使用 `runtime-d43bccc30` 输入。若直接调用 `pnpm exec tauri build --bundles nsis --config target/custom-runtime/windows-minimal/tauri-minimal.conf.json`，必须保持 `VCINSTALLDIR`、`VSCMD_ARG_TGT_ARCH` 与已有 release 指纹一致，并提供 VS 的 `LIB`/`INCLUDE`；否则要么重跑 `openssl-sys`，要么在链接阶段报找不到 `kernel32.lib`。
 
 ### 5.4 验证实际安装包
 
@@ -285,13 +301,18 @@ select @@version as ase_version,
 
 ### 6.4 验证状态说明
 
-2026-11-30 本轮验证结果：
+**2026-11-30 首次构建验证**：
 
 - 定制前端回归 16 个 spec、410 个用例通过；`scripts/build-desktop-preserve.test.mjs` 通过；`pnpm typecheck` 通过。
 - JDBC 插件 `SybaseDriverQuirksTest`、`DbxJdbcPluginTest`：Gradle BUILD SUCCESSFUL（3 分 09 秒）。
-- `cargo test -p dbx-core --no-default-features --features sqlite-bundled local_plugin_status_validates_installation_without_release_metadata` 通过（debug profile 冷编译 15 分 56 秒）。
-- 最小安装包 `DBX_0.6.76_x64-setup.exe`（46,004,415 字节，SHA-256 `97afeb72dff2c251918a8a5c0b2c6724c08f8402ce87a7d6d7f280c81eaeae13`）构建成功；`verify-windows-minimal.ps1` 通过全部检查：干净安装、可迁移 Maven 路径、重复初始化、损坏驱动修复、无 Java 与离线 WebView2、损坏 payload 拒绝。
-- 编译缓存复用有效：release 编译 10 分 33 秒，日志中未出现 `Compiling openssl-sys`。
+- `cargo test -p dbx-core ... local_plugin_status_validates_installation_without_release_metadata` 通过（debug 冷编译 15 分 56 秒）。
+- 首个 `DBX_0.6.76_x64-setup.exe`（46,004,415 字节，SHA-256 `97afeb72dff2c251918a8a5c0b2c6724c08f8402ce87a7d6d7f280c81eaeae13`）通过解包验证；release 编译 10 分 33 秒，未重编 openssl-sys。
+
+**2026-12-01 提交历史规范化后重建**：
+
+- 门禁：`sync-connection-types --check`、`oxfmt --check`、`pnpm lint`（60 warnings / 阈值 61）、`node --test scripts/build-desktop-preserve.test.mjs`、`pnpm typecheck` 全部通过。按策略未跑 vitest、JDBC Gradle 与 cargo。
+- 新安装包 `DBX_0.6.76_x64-setup.exe`（45,991,665 字节，SHA-256 `2b0b6d9afa5aa9f3eb77859d3d0091f8afac8039489120deb4a0e7907edaa2e4`）构建成功，`verify-windows-minimal.ps1` PASS（6 项检查全过）。
+- 本次为整链重编（release 39 分 02 秒）：首次构建因 bash 的 `LIB` 缺少 Windows SDK 路径而在 `libsqlite3-hotbundle` 链接失败，补齐后 `libsqlite3-hotbundle` → `dbx-core` → `dbx` 全链重编。日志中未出现 `Compiling openssl-sys`。
 
 以上自动化与解包验证不等于真实 ASE 连接、GUI 安装或覆盖升级已验收；6.2 和 6.3 中的人工复验项仍需在目标环境执行。
 
@@ -325,7 +346,7 @@ git merge-base origin/main dev
 | ASE 基础适配 | 代码已实现；发布时对目标服务器复验连接、中文、元数据、分页和取消 |
 | 高级 ASE 能力 | 未建立完整验收结论；按实际需求补充 DDL、过程和事务测试 |
 | 官方更新保护 | 当前禁用；未来自建更新源后再设计启用和迁移流程 |
-| Gradle 本地流程 | wrapper 9.9.2 与此前缓存 9.8.2 约定不同；先确认本机工具，再执行准备脚本 |
+| Gradle 本地流程 | wrapper 9.9.2 已在 `~/.gradle` 缓存，`prepare-windows-runtime.ps1` 可直接使用，无需回退 9.8.2 |
 | Windows 完整离线安装 | 当前精简包不提供缺失 Java/WebView2 时的完全离线能力 |
 | Windows 覆盖升级 | 需要真实安装验证；检查脚本或解包成功不足以证明升级过程无问题 |
 | 重复打包缓存 | 已实现稳定输入；工具链、特性、依赖、源码变化仍可能正常触发长时间编译 |

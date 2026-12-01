@@ -75,8 +75,19 @@ grep -n 'sybase' apps/desktop/src/components/connection/ConnectionDialog.vue
 
 ```bash
 git add -A
-git commit -m "merge: sync upstream main into dev (<应用版本>)"
+git commit -m "merge: sync upstream main (<旧版本> -> <新版本>)"
 git log --oneline -1
 ```
+
+提交信息规范（2026-12-01 历史规范化时确定）：
+
+| 类型 | 格式 | 示例 |
+| --- | --- | --- |
+| 合并上游 | `merge: sync upstream main (<旧版本> -> <新版本>)` | `merge: sync upstream main (0.6.75 -> 0.6.76)` |
+| 合并且含修复 | 在上式后追加 ` and <修复描述>` | `merge: sync upstream main (0.6.72 -> 0.6.75) and fix persisted schema loading state` |
+| 本地功能 | `<type>(<scope>): <英文描述>` | `feat(sybase): support ASE 12 basic queries` |
+| 文档 | `docs: <英文描述>` | `docs: record 0.6.76 merge and minimal installer verification` |
+
+统一使用英文 conventional commits，类型前缀小写，描述用祈使句、不加句号。版本区间取合并前后的 `src-tauri/tauri.conf.json` 版本。
 
 此时**不推送**，也不更新 handoff。
