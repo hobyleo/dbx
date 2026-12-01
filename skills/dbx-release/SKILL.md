@@ -1,6 +1,6 @@
 ---
 name: dbx-release
-description: 同步上游 main 到 dev 并保留定制，完成 typecheck 与缓存回归后构建、验证 Windows 最小安装包，最后更新 handoff.md 并推送。用于"同步上游/合并 main/打最小包/出安装包"等发布任务。
+description: 同步上游 main 到 dev 并保留定制，完成本地门禁检查（生成物、格式、lint、缓存回归、类型）后构建、验证 Windows 最小安装包，最后更新 handoff.md 并推送。用于"同步上游/合并 main/打最小包/出安装包"等发布任务。
 allowed-tools: Read, Write, Edit, Bash, PowerShell, Grep, Glob
 ---
 
@@ -31,15 +31,18 @@ allowed-tools: Read, Write, Edit, Bash, PowerShell, Grep, Glob
 
 ## 阶段 2：检查
 
-按 [references/test-gates.md](references/test-gates.md) 执行，必须全部通过：
+按 [references/test-gates.md](references/test-gates.md) 执行，必须全部通过。按成本从低到高排列，先跑便宜的：
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm typecheck
+node scripts/sync-connection-types.mjs --check
+pnpm exec oxfmt --check "apps/desktop/src/**/*.{ts,vue}"
+pnpm lint
 node --test scripts/build-desktop-preserve.test.mjs
+pnpm typecheck
 ```
 
-不跑 vitest、JDBC Gradle 测试与 cargo 测试。不要用全量套件作为门禁——这台机器上它有 39 个环境性失败。
+`sync-connection-types` 即时、`lint` 不到 1 秒、`node --test` 约 5 秒、`oxfmt` 约 14 秒，`typecheck` 约 2 分钟。不跑 vitest、JDBC Gradle 测试与 cargo 测试。不要用全量套件作为门禁——这台机器上它有 39 个环境性失败。
 
 ## 阶段 3：准备运行时
 
