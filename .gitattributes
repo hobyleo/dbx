@@ -47,3 +47,9 @@ src-tauri/tests/fixtures/** text eol=lf
 
 # Preserve the upstream SQL attachment bytes used by the live MySQL regression.
 crates/dbx-core/tests/fixtures/qrtz.sql -text
+
+# Keep check-compared and repository metadata files LF. sync-connection-types.mjs
+# compares raw strings, so a CRLF checkout makes the generated manifest fail its
+# --check guard on Windows; Cargo.toml only produces phantom "modified" entries.
+crates/dbx-core/assets/database-drivers.manifest.json text eol=lf
+src-tauri/Cargo.toml text eol=lf
