@@ -57,6 +57,11 @@ grep -n 'stripTreeNodeExpansionState' apps/desktop/src/stores/connectionStore.ts
 
 # 更新保护
 grep -rn 'OFFICIAL_UPDATE_POLICY' apps/desktop/src --include='*.ts' --include='*.vue'
+grep -n 'officialAppUpdateOnly' apps/desktop/src/lib/settings/settingsSearch.ts
+
+# Windows Sybase dsedit 工具接线
+grep -n 'read_sybase_dsedit\|save_sybase_dsedit' src-tauri/src/lib.rs
+grep -n 'DseditDialog\|dsedit' apps/desktop/src/components/layout/AppToolbar.vue apps/desktop/src/lib/settings/toolbarCustomization.ts
 
 # 官方更新检查关闭链路
 grep -rn 'checkUpdates\|check_updates' apps/desktop/src/lib/backend src-tauri/src/commands/plugins.rs crates/dbx-web/src/routes/jdbc.rs crates/dbx-core/src/connection/jdbc.rs

@@ -1,6 +1,6 @@
 # DBX 定制版交接文档
 
-更新日期：2026-12-01
+更新日期：2026-12-04
 
 项目目录：`D:\code\dbx`
 
@@ -13,11 +13,11 @@
 | 项目 | 本次核对结果 |
 | --- | --- |
 | 当前分支 | `dev` |
-| 当前提交 | 构建来源 `d43bccc30`；本文档提交后 `dev` 再前进一个文档提交（详见 4.1） |
+| 当前提交 | 最新代码提交 `cf2168e26`（最新已构建安装包仍来自 `d43bccc30`）；本文档提交后 `dev` 再前进一个文档提交 |
 | 定制对比基线 | `origin/main`，提交 `a9c497363` |
 | 本地 main | `a9c497363`，已快进到 origin/main |
 | 当前远程配置 | `origin = https://github.com/hobyleo/dbx.git` |
-| 定制差异规模 | 本文档更新前，`origin/main` 到 `dev` 为 63 个文件，新增 2260 行、删除 316 行 |
+| 定制差异规模 | 本文档更新前，`origin/main` 到 `dev` 为 79 个文件，新增 3693 行、删除 331 行 |
 | 基线时效 | 2026-11-30 已 fetch，基线为 `a9c497363` |
 | 原有工作区状态 | 合并前两个文件仅有换行标记；确认内容一致后已清除，工作区干净 |
 
@@ -38,7 +38,7 @@
 
 当前 `.nvmrc` 为 Node.js `22.23.3`，仓库指南要求 pnpm `10.34.7`、Rust >= `1.88`，JDBC 插件使用 Java 21。Windows 原生构建还需 Visual Studio x64 C++ 工具链及 Perl。
 
-常用入口：`pnpm dev:tauri`；Web 开发分别使用 `pnpm dev:web` 和 `pnpm dev:backend`。前端检查使用 `pnpm build:checked` 或完整的 `pnpm check`。
+常用入口：`pnpm dev:tauri`（Windows 桌面调试构建需先导入 `.dbx-dev/Enter-Dev.ps1` 并设置 `$env:CARGO_PROFILE_DEV_DEBUG='line-tables-only'`，避免 `dbx-core` `.rlib` 超过 4 GB COFF 归档限制）；Web 开发分别使用 `pnpm dev:web` 和 `pnpm dev:backend`。前端检查使用 `pnpm build:checked` 或完整的 `pnpm check`。
 
 ## 3. 定制化改动详细清单
 
@@ -103,12 +103,12 @@ export const OFFICIAL_UPDATE_POLICY = {
 具体行为：
 
 - 客户端更新器停用官方更新流程。
-- 工具栏隐藏客户端更新入口；设置隐藏客户端、JDBC 更新项。
+- 工具栏隐藏客户端更新入口；设置隐藏客户端、JDBC 更新项，设置 → 外观 → 工具栏 → 右侧工具栏及设置搜索同步隐藏 `checkUpdates`（仍由 `OFFICIAL_UPDATE_POLICY.app` 门控，保留上游配置 schema 与已有键）。
 - 更新中心隐藏客户端页签、官方历史版本回退入口和 JDBC 更新页签。
 - JDBC 更新不计入提示数量，批量更新跳过 JDBC，驱动管理器阻止已安装 JDBC 插件被官方安装路径覆盖。
 - 其他驱动、MCP 和市场插件继续使用各自的更新能力。
 
-涉及文件：[useAppUpdater.ts](apps/desktop/src/composables/useAppUpdater.ts)、[useComponentUpdates.ts](apps/desktop/src/composables/useComponentUpdates.ts)、[DriverStoreDialog.vue](apps/desktop/src/components/config/DriverStoreDialog.vue)、[UpdateDialog.vue](apps/desktop/src/components/layout/UpdateDialog.vue)、[EditorSettingsDialog.vue](apps/desktop/src/components/editor/EditorSettingsDialog.vue)、[AppToolbar.vue](apps/desktop/src/components/layout/AppToolbar.vue)。
+涉及文件：[useAppUpdater.ts](apps/desktop/src/composables/useAppUpdater.ts)、[useComponentUpdates.ts](apps/desktop/src/composables/useComponentUpdates.ts)、[DriverStoreDialog.vue](apps/desktop/src/components/config/DriverStoreDialog.vue)、[UpdateDialog.vue](apps/desktop/src/components/layout/UpdateDialog.vue)、[EditorSettingsDialog.vue](apps/desktop/src/components/editor/EditorSettingsDialog.vue)、[AppToolbar.vue](apps/desktop/src/components/layout/AppToolbar.vue)、[settingsSearch.ts](apps/desktop/src/lib/settings/settingsSearch.ts)。
 
 这是应用正常更新流程的保护策略，不应描述为后端安装接口的安全隔离机制。若将来启用更新，先建立能够分发定制客户端和定制插件的发布流程，再重新评估开关。
 
@@ -157,6 +157,17 @@ export const OFFICIAL_UPDATE_POLICY = {
 
 完整运行时准备目录可以包含 Java；最终精简安装包不包含 Java。这两个阶段必须分开描述和验证。不要在同一 checkout 并发构建多个安装包，因为输出配置引用共享的当前资源目录。
 
+### 3.9 Windows Sybase `dsedit` 工具
+
+- **入口与平台限制**：仅在 Windows 桌面端（Tauri）显示并启用；Web 端与非 Windows 桌面端隐藏，Web 配置导出同步排除 `dsedit`。位于顶部工具栏“更多工具”下拉菜单（`ServerCog` 图标），默认显示，并接入设置 → 外观 → 工具栏的显示开关、排序及固定到主工具栏。
+- **弹窗交互**：标题固定为 `dsedit`（多语言不翻译）；提供「IP」与「端口」两行输入（无 placeholder），打开时自动聚焦 IP，`Enter` 保存，`Esc`/取消关闭不写入；校验或读写失败在弹窗内联提示，保存成功后关闭并弹 Toast。
+- **文件读写规则**：固定读写 `C:\sybase\client\ini\sql.ini` 的 `[pos_server]` 节和 `TCP` 协议，严格匹配（区分大小写、不忽略前后空格）。
+  - 读取：优先精确匹配 `master=TCP,<ip>,<port>`，仅在 `master=` 缺失时回退 `query=`；文件/节/有效项缺失时返回空 IP 和默认端口 `5000`。
+  - 写入：同步写入 `master=TCP,<ip>,<port>` 和 `query=TCP,<ip>,<port>`。目录、文件或 `[pos_server]` 节缺失时自动创建；已有文件按原始字节保留其他节、其他键、GBK/ANSI 注释和原换行符，并去重重复的 `master=`/`query=` 行。写入失败不做 UAC 提权，保留弹窗并提示错误。
+- **校验与边界**：IP 必填且不能含逗号或空白；端口必填且须为 `1–65535` 整数（清空端口触发校验错误，不静默回退 `5000`）。该工具仅维护本机 Sybase Open Client 的 `sql.ini`，与 DBX 自身保存的 Sybase 连接配置完全解耦。
+
+主要代码：[dsedit.rs](src-tauri/src/commands/dsedit.rs)、[DseditDialog.vue](apps/desktop/src/components/layout/DseditDialog.vue)、[AppToolbar.vue](apps/desktop/src/components/layout/AppToolbar.vue)、[toolbarCustomization.ts](apps/desktop/src/lib/settings/toolbarCustomization.ts)、[settingsStore.ts](apps/desktop/src/stores/settingsStore.ts)、[settingsSearch.ts](apps/desktop/src/lib/settings/settingsSearch.ts)、[tauri.ts](apps/desktop/src/lib/backend/tauri.ts)、[http.ts](apps/desktop/src/lib/backend/http.ts)、[api.ts](apps/desktop/src/lib/backend/api.ts)。回归测试：[DseditDialog.spec.ts](apps/desktop/src/components/layout/__tests__/DseditDialog.spec.ts)、[AppToolbar.dseditEntry.spec.ts](apps/desktop/src/components/layout/__tests__/AppToolbar.dseditEntry.spec.ts)、[settingsSearch.spec.ts](apps/desktop/src/lib/settings/__tests__/settingsSearch.spec.ts)、[settingsTransfer.spec.ts](apps/desktop/src/lib/settings/__tests__/settingsTransfer.spec.ts)。
+
 ## 4. 关键版本与提交
 
 当前核对的插件版本为 `0.1.57`（随上游合并提升，含 Sybase 定制），jTDS 为 `1.3.1`；运行时锁要求 Windows x64 Eclipse Temurin `21.0.13+9-LTS`。这些是当前仓库值，不是永远固定的版本要求。
@@ -170,7 +181,8 @@ export const OFFICIAL_UPDATE_POLICY = {
 | `1cc2588ce` | 合并上游并修复持久化 schema 加载状态 |
 | `7a9a5988a` | Windows 安装包编译缓存复用 |
 | `8890f64fa` | 合并上游 `a9c497363`，同步插件版本与运行时锁到 0.1.57 |
-| `d43bccc30` | 提交信息规范化后的 dev 末端（构建来源） |
+| `d43bccc30` | 提交信息规范化后的 dev 末端（最近一次安装包构建来源） |
+| `cf2168e26` | 新增 Windows Sybase `dsedit` 工具，并在工具栏设置与搜索中隐藏 `checkUpdates` |
 
 版本联动检查至少覆盖 `plugins/jdbc/build.gradle`、`plugins/jdbc/manifest.json`、`scripts/windows-runtime.lock.json` 和 `docs/windows-custom-runtime.md`。无 Git 文本冲突不代表版本和行为一致。
 
@@ -255,6 +267,7 @@ pnpm install --frozen-lockfile
 pnpm exec vitest run apps/desktop/src/lib/__tests__/database/sybaseConnection.spec.ts apps/desktop/src/lib/__tests__/database/sybaseConnectionForm.spec.ts apps/desktop/src/lib/__tests__/database/jdbcProductProfile.spec.ts apps/desktop/src/lib/__tests__/database/jdbcxBuiltinDriver.spec.ts apps/desktop/src/lib/__tests__/database/managedJdbcDrivers.spec.ts
 pnpm exec vitest run apps/desktop/src/lib/backend/__tests__/jdbcPluginStatus.spec.ts apps/desktop/src/lib/connection/connectionParameterCatalog.spec.ts apps/desktop/src/stores/__tests__/connectionStore.metadataLoading.spec.ts apps/desktop/src/stores/__tests__/connectionStore.timeout.spec.ts
 pnpm exec vitest run apps/desktop/src/composables/__tests__/useAppUpdater.spec.ts apps/desktop/src/composables/__tests__/useComponentUpdates.spec.ts apps/desktop/src/components/layout/UpdateDialog.spec.ts apps/desktop/src/components/layout/__tests__/AppToolbar.updateEntry.spec.ts
+pnpm exec vitest run apps/desktop/src/components/layout/__tests__/DseditDialog.spec.ts apps/desktop/src/components/layout/__tests__/AppToolbar.dseditEntry.spec.ts apps/desktop/src/lib/settings/__tests__/settingsSearch.spec.ts apps/desktop/src/lib/settings/__tests__/settingsTransfer.spec.ts
 node --test scripts/build-desktop-preserve.test.mjs
 cargo test -p dbx-core --no-default-features --features sqlite-bundled local_plugin_status_validates_installation_without_release_metadata
 ```
@@ -295,7 +308,8 @@ select @@version as ase_version,
 - [ ] 有兼容系统 Java、没有 Java、用户指定 Java 三种场景分别验证。
 - [ ] Java 准备期间取消连接，完成下载后不自动连接。
 - [ ] 干净 Windows 环境安装、缺少 WebView2 场景、旧版本覆盖安装分别验证。
-- [ ] 客户端和 JDBC 官方更新入口隐藏；其他驱动、MCP、插件更新正常。
+- [ ] 客户端和 JDBC 官方更新入口隐藏（含设置 → 外观 → 工具栏 → 右侧工具栏中的「检查更新」）；其他驱动、MCP、插件更新正常。
+- [ ] Windows 桌面端“更多工具”中可见 `dsedit`，可读写 `C:\sybase\client\ini\sql.ini` 的 `[pos_server]` 且不破坏已有节与 GBK/ANSI 注释；支持在设置中开关、排序与固定到主工具栏；Web 端隐藏。
 - [ ] 连接树缓存恢复后没有残留加载动画。
 - [ ] 未改动内容的重复打包能够复用缓存；修改前端后安装包确实包含新内容。
 
@@ -314,6 +328,13 @@ select @@version as ase_version,
 - 新安装包 `DBX_0.6.76_x64-setup.exe`（45,991,665 字节，SHA-256 `2b0b6d9afa5aa9f3eb77859d3d0091f8afac8039489120deb4a0e7907edaa2e4`）构建成功，`verify-windows-minimal.ps1` PASS（6 项检查全过）。
 - 本次为整链重编（release 39 分 02 秒）：首次构建因 bash 的 `LIB` 缺少 Windows SDK 路径而在 `libsqlite3-hotbundle` 链接失败，补齐后 `libsqlite3-hotbundle` → `dbx-core` → `dbx` 全链重编。日志中未出现 `Compiling openssl-sys`。
 
+**2026-12-04 `dsedit` 工具与工具栏设置隐藏 `checkUpdates`（提交 `cf2168e26`）**：
+
+- 前端自动化：`DseditDialog.spec.ts`、`AppToolbar.dseditEntry.spec.ts`、`settingsSearch.spec.ts`、`settingsTransfer.spec.ts` 等 6 个 spec 共 166 用例通过；`sync-connection-types --check`、`oxfmt --check`（4285 文件）、`pnpm lint`（0 error / 60 warnings）、`vue-tsc --noEmit`（`NODE_OPTIONS=--max-old-space-size=8192`）全部通过。
+- Rust 自动化：`rustfmt --edition 2021 --check` 通过；`cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --features sqlite-bundled --tests` 通过；`dsedit.rs` 8 个单元测试通过。
+- 本机桌面开发态：`pnpm dev:tauri`（搭配 `$env:CARGO_PROFILE_DEV_DEBUG='line-tables-only'`）编译链接并成功启动桌面端供人工验证。
+- 未执行：尚未针对 `cf2168e26` 重新构建与解包验证 NSIS 精简安装包（当前最新成品安装包仍来自 `d43bccc30`）。
+
 以上自动化与解包验证不等于真实 ASE 连接、GUI 安装或覆盖升级已验收；6.2 和 6.3 中的人工复验项仍需在目标环境执行。
 
 ## 7. 合并上游时的维护要求
@@ -321,7 +342,7 @@ select @@version as ase_version,
 1. 先检查当前分支和用户未提交改动；保留用户现场修改。
 2. 确认本次使用的上游基线，不能使用落后的本地 main 统计全部定制。
 3. 预览冲突后再执行实际合并，保留兼容的上游新增功能。
-4. 重点检查更新策略调用点、Sybase 方言识别、JDBC 插件 SELECT 行数限制、catalog 切换、连接表单模式、Java 准备顺序、树缓存清理和 Windows 资源初始化。
+4. 重点检查更新策略调用点（含 `settingsSearch.ts` 的 `officialAppUpdateOnly`）、Sybase 方言识别、JDBC 插件 SELECT 行数限制、catalog 切换、连接表单模式、Java 准备顺序、树缓存清理、Windows 资源初始化，以及 Windows 专属 `dsedit` 工具栏入口与 Tauri 命令注册。
 5. JDBC 插件版本更新时同步检查构建版本、manifest、运行时锁和文档，并重新准备带当前源码摘要的运行时输入。
 6. 构建缓存优化不能跳过最新前端构建，也不能使变更后的插件继续使用旧 payload。
 7. 完成相关自动化测试后，按实际变更决定真实数据库和安装包复验范围，分别报告结果。
