@@ -1,70 +1,52 @@
-# Sybase ASE 12.0 connections
+# Sybase ASE 12 定制说明
 
-For preparing a redistributable Windows runtime with the custom JDBC plugin,
-jTDS, Java and WebView2, see [Windows custom runtime inputs](windows-custom-runtime.md).
-That preparation is separate from installer integration and does not change the
-development installation described below.
+这份文档讲清楚 DBX 定制版里和 Sybase ASE 12 相关的两部分内容，一个是数据库连接与查询适配，另一个是 Windows 桌面端附带的本机 `dsedit` 工具。如果需要打包或准备 Windows 定制运行时，看 [Windows 定制运行时与精简安装包说明](windows-custom-runtime.md)。
 
-For this development checkout, import `.dbx-dev/dbx-jdbc-plugin-sybase-dev.zip`
-using **Driver Manager > JDBC > Install from local file** first. This package
-contains the local catalog-selection compatibility fix. Then install the
-Sybase managed driver, or select `.dbx-dev/jtds-1.3.1.jar` manually.
-These local artifacts can be regenerated with `plugins/jdbc/gradlew.bat
--p plugins/jdbc shadowJar` and the layout in `plugins/jdbc/package.sh`.
+## 驱动与运行前提
 
-Select **Sybase ASE (jTDS)** in the SQL category when creating a connection.
-Leave **URL (optional)** blank to use host (default `127.0.0.1`), port
-(default `5000`) and an optional database (blank by default). Connection parameters default to
-`TDS=5.0;charset=cp936`; charset can be changed in connection parameters.
-DBX generates the complete URL when saving or testing, including parameters,
-so the existing custom JDBC plugin remains compatible. The managed driver and
-jTDS driver class are configured internally; the form does not expose driver
-JAR, classpath or class overrides.
+定制版在 SQL 分类下注册了 `Sybase ASE (jTDS)`，使用通用 JDBC 连接和托管驱动 `net.sourceforge.jtds:jtds:1.3.1`，驱动类为 `net.sourceforge.jtds.jdbc.Driver`。jTDS 是纯 Java 网络驱动，连 32 位 ASE 12 服务器不需要配 32 位 DBX 或 32 位 JVM，只要给 JDBC 插件准备好 Java 21 即可。
 
-A manually entered JDBC URL takes priority over the structured target and
-charset parameters. Existing full-URL connections remain in this mode; clear
-the URL to switch to structured fields. These changes do not alter credentials.
+在 Windows 精简安装包里，定制 JDBC 插件和 `jtds-1.3.1.jar` 已经随包内置，启动应用时会自动导入驱动目录并把本地清单路径改写成目标机器路径，不需要像早期开发阶段那样手动从 `.dbx-dev` 导入压缩包。在源码开发环境下，如果驱动目录里还没有定制插件，运行 `plugins/jdbc/gradlew.bat -p plugins/jdbc shadowJar` 或直接执行 `scripts/prepare-windows-runtime.ps1` 就能编出最新插件。如果目标机已经有现成验证过的 `jtds-*.jar`，在驱动路径里显式指定本地 JAR 时，本地文件优先于托管驱动。
 
-Install **Sybase ASE (jTDS)** in the Driver Manager. This installs the optional
-JDBC plugin and resolves `net.sourceforge.jtds:jtds:1.3.1` from Maven Central.
-The driver is downloaded separately; it is not embedded in the desktop EXE or
-the existing offline JDBC payload.
+连库之前的就绪检查只读取本地插件清单，不等待外部版本服务器。如果本机还没有托管 Java 21，桌面端会先复用兼容的系统 Java，或者尊重用户手动指定的 Java 路径；都没有时才自动联网下载，下载完成前不开始计算前端连接超时，中途取消也不会在下载完后继续连。
 
-Use this URL, replacing the host, port and database with your server settings:
+## 连接表单与参数规则
+
+新建 `Sybase ASE (jTDS)` 连接时，界面提供类似 MySQL 的结构化表单，默认主机 `127.0.0.1`、端口 `5000`、数据库留空，默认连接参数为 `TDS=5.0;charset=cp936`。实际字符集按目标 ASE 服务器配置在参数里调整即可，驱动类、JAR 和 classpath 控件在 Sybase 表单中默认隐藏，以免误改。
+
+表单同时保留了可选的完整 JDBC URL 输入框，方便迁移 DataGrip 等工具里现成的连接串。
 
 ```text
 jdbc:jtds:sybase://localhost:5000/master;TDS=5.0;charset=cp936
 ```
 
-Enter the username and password in their separate fields. The driver class is
-`net.sourceforge.jtds.jdbc.Driver`. Port 5000 is an editable example, not a
-requirement. Preserve the port and other properties of a working DataGrip URL.
+只要填了完整 URL，结构化主机、端口、数据库和对应参数就会禁用，以手填 URL 为准，账号和密码仍填在独立输入框里。清空 URL 就会切回结构化模式，不会改动已保存的凭据。表单模式和结构化参数保存在 `external_config.sybase_form`，旧版纯 URL 配置重新打开时继续按 URL 模式处理，不会被默认值覆盖。
 
-For an offline machine, install the JDBC plugin first and select a local jTDS
-JAR under JDBC driver paths. An explicitly selected `jtds-*.jar` takes precedence
-over the managed version, so the same driver as DataGrip can be reused.
-Java 21 is required by the DBX JDBC plugin. jTDS is a pure Java network driver:
-a 32-bit ASE server does not require a 32-bit DBX or JVM.
+## ASE 12 兼容性处理与边界
 
-Connection readiness checks read the installed JDBC plugin manifest locally;
-they do not wait for external release servers. Driver Manager and update checks
-still fetch release information when requested.
+jTDS 同时用于 SQL Server 和 Sybase，定制插件按连接 URL 区分两者，不让 Sybase 走 SQL Server 专属元数据查询。对象浏览沿用通用 JDBC 方言，读取 schema 前会先切换 JDBC catalog，确保旧版 jTDS 的 `getSchemas()` 从当前数据库读出 `dbo` 及其他所有者。
 
-ASE connections retain the generic JDBC dialect and use JDBC metadata for the
-object tree. Schema-qualified names distinguish owners such as `dbo`. Table
-pagination uses result-set row skipping rather than `LIMIT`, `OFFSET` or
-`ROW_NUMBER`, which are unsuitable for ASE 12.0. The JDBC statement is capped at
-offset + page size + one probe row, so closing a page does not drain an unbounded
-result. This requires the updated local JDBC plugin. Deep pages can be slow; use
-filters and a stable sort when browsing large tables.
+ASE 12 不支持 `LIMIT`、`OFFSET` 或 `ROW_NUMBER` 分页，表数据浏览靠结果集跳行实现。大表翻第一页后如果直接关闭结果集，驱动可能还在后台继续把后面的数据全读完。为了挡住这种浪费，插件只给匹配的 `SELECT` 加上“偏移量加页大小加 1”的行数上限，多取一行专门判断有没有下一页。jTDS 的 `ROWCOUNT` 会影响写语句，这个限制不能放开到非查询语句上。
 
-## Verification
+这套适配目前解决的是基础连接、对象浏览和常规查询。深分页在大表上仍然偏慢，翻页前尽量加筛选条件和稳定排序；高级 DDL 编辑、存储过程脚本和复杂事务还没有做完备的实库验收，业务依赖这些能力时要单独测试。
 
-Automated tests cover connection defaults, driver installation routing, manual
-JAR precedence, dialect selection and the shared jTDS driver class. They do not
-establish a real ASE connection. Before declaring ASE 12.0 compatibility, verify
-connection and catalog switching, owners/tables/columns/keys, Chinese text,
-query cancellation, and consecutive sorted data pages against the real server.
-Advanced DDL editing and procedure scripting require separate verification.
+## 本机 `dsedit` 工具
 
-Reference: [jTDS connection properties](https://jtds.sourceforge.net/faq.html).
+除了在 DBX 里直连数据库，Windows 桌面版还在顶部工具栏的“更多工具”菜单里加了一个 `dsedit` 工具，用来改本机 Sybase Open Client 的 `C:\sybase\client\ini\sql.ini`。它和 DBX 自身保存的连接完全解耦。
+
+读写只认 `[pos_server]` 节和 `TCP` 协议，严格区分大小写，也不忽略前后空格。读取时优先解析 `master=TCP,<ip>,<port>`，找不到 `master=` 才回退看 `query=`；文件、节或有效条目缺失时，界面默认显示空 IP 和端口 `5000`。保存时会同时写入 `master=TCP,<ip>,<port>` 和 `query=TCP,<ip>,<port>`，目录、文件或节不存在就直接创建；对已有文件按原始字节保留无关节、其他键、GBK/ANSI 注释和原换行符，只替换并去重当前节里的 `master=` 和 `query=`。
+
+IP 必填，不能含逗号或空白。端口必须是 `1` 到 `65535` 的整数，清空端口会直接报错，不会暗自回退成 `5000`。目录没有写权限时，工具不做 UAC 提权，而是把错误提示直接显示在弹窗里。该入口只在 Windows 桌面端出现，Web 端和非 Windows 系统隐藏。
+
+## 真实数据库验收参考
+
+自动化测试只覆盖了默认参数、驱动路由、方言判断、本地 JAR 优先级和 `dsedit` 文件解析，没有连真实的 ASE 服务器。交付前拿目标环境跑一遍基础只读检查，确认版本、当前库、中文字符集和字节长度都对得上，再测对象树切库、带排序的连续分页以及查询取消。
+
+```sql
+select @@version as ase_version,
+       db_name() as current_db,
+       '中文测试' as chinese_text,
+       datalength('中文测试') as text_bytes
+```
+
+jTDS 连接属性细节可参考 [jTDS 官方 FAQ](https://jtds.sourceforge.net/faq.html)。

@@ -4,119 +4,74 @@ description: 同步上游 main 到 dev 并保留定制，完成本地门禁检�
 allowed-tools: Read, Write, Edit, Bash, PowerShell, Grep, Glob
 ---
 
-# DBX 发布流程
+# DBX 定制版发布工作流
 
-本 skill 只写顺序、门禁和踩坑；当前版本号、提交与验证结论以 `handoff.md` 为准，不要复制到这里。
+这份技能只管发布顺序、门禁条件和常见踩坑。当前版本号、最新提交和上次验证结论都以仓库根目录的 [handoff.md](../../handoff.md) 为准，这里不重复抄状态。
 
-## 入口判断
+所有细节拆成两份手册，按阶段翻阅即可。
 
-- **完整发布**（默认）：用户要求同步上游 / 合并 main / 发布新版本 → 从阶段 0 开始。
-- **只出包**：用户只要求重新打安装包 → 仍执行阶段 0 预检与阶段 2 检查，跳过阶段 1，从阶段 3 开始；工作区必须干净。
+- 上游同步、版本联动、定制核对和提交规范看 [上游合并手册](references/merge.md)。
+- 本机环境路径、门禁检查、运行时准备、打包、7-Zip 验证和清理看 [发布构建与门禁手册](references/build.md)。
 
-## 阶段 0：预检
+## 判断走哪条路线
 
-1. `git branch --show-current` 必须是 `dev`；不是则停下确认。
-2. `git status --porcelain` 必须为空。有改动时停下，让用户先提交或暂存；不要替用户提交。
-3. 读 `handoff.md`，确认当前版本、插件版本、上次发布的提交与已知边界。
+先看用户这次要做什么。如果要求同步上游、合并 `main` 或发布新版本，走完整发布，从阶段 0 一直走到阶段 8。如果只是基于当前 `dev` 重新打安装包，走只出包路线，跳过阶段 1，仍然必须做阶段 0 预检和阶段 2 门禁，再从阶段 3 往下走。两条路线都要求工作区干净。
 
-## 阶段 1：合并上游
+## 阶段顺序
 
-按 [references/merge.md](references/merge.md) 执行，产出合并提交 M1（尚未推送）。要点：
+### 阶段 0 预检
 
-- 合并前先 `git update-index --refresh`；只有 stat 标记的文件用 `git checkout --` 清除，不覆盖真实改动。
-- `git fetch origin main` 后快进本地 `main`，再 `git merge --no-ff --no-commit origin/main`。
-- 合并后把 JDBC 插件版本同步到 `scripts/windows-runtime.lock.json` 与 `docs/windows-custom-runtime.md`。
-- 按清单核对定制点（Sybase、更新保护、树缓存、界面精简），然后提交 M1。
-- 此时**不推送**，也不更新 handoff。
+确认当前分支是 `dev` 且 `git status --porcelain` 为空。只要还有未提交改动就先停下，请用户自己提交或暂存，不要代为提交。接着读一遍 `handoff.md`，掌握当前应用版本、JDBC 插件版本、上次发布基线和已知边界。
 
-## 阶段 2：检查
+### 阶段 1 合并上游（完整发布）
 
-按 [references/test-gates.md](references/test-gates.md) 执行，必须全部通过。按成本从低到高排列，先跑便宜的：
+按 [上游合并手册](references/merge.md) 同步 `origin/main` 并合并到 `dev`，联动核对 JDBC 插件版本、应用版本和锁文件，再逐条检查全部定制点有没有被上游覆盖，包括 Sybase 适配与表单、官方更新保护（含工具栏设置隐藏）、连接树缓存清理、界面精简以及 Windows `dsedit` 工具。确认无误后打本地合并提交 `M1`，此时先不推送，也不改 `handoff.md`。
 
-```bash
-pnpm install --frozen-lockfile
-node scripts/sync-connection-types.mjs --check
-pnpm exec oxfmt --check "apps/desktop/src/**/*.{ts,vue}"
-pnpm lint
-node --test scripts/build-desktop-preserve.test.mjs
-pnpm typecheck
-```
+### 阶段 2 打包前门禁
 
-`sync-connection-types` 即时、`lint` 不到 1 秒、`node --test` 约 5 秒、`oxfmt` 约 14 秒，`typecheck` 约 2 分钟。不跑 vitest、JDBC Gradle 测试与 cargo 测试。不要用全量套件作为门禁——这台机器上它有 39 个环境性失败。
+按 [发布构建与门禁手册](references/build.md) 的“打包前门禁检查”从便宜到贵跑完六项默认检查，依次覆盖依赖锁定、生成物同步、代码格式、lint、前端缓存保留脚本测试和 TypeScript 类型检查。六项全绿才能进下一阶段。按照既定策略，这一步不跑 Vitest、JDBC Gradle 和 Cargo 套件，也不拿全量 Vitest 当门禁。
 
-## 阶段 3：准备运行时
+### 阶段 3 准备运行时与精简配置
 
-按 [references/build.md](references/build.md) 执行：
+按 [发布构建与门禁手册](references/build.md) 准备 `target/custom-runtime/runtime-<短SHA>` 并跑通 `-VerifyOnly`，再执行不含 `-Build` 的 `build-windows-minimal.ps1` 生成精简配置与资源。准备目录必须尚不存在；如果是只出包路线，而且 `runtime-<HEAD短SHA>` 已存在且其 `runtime-manifest.json` 里的 `sourceCommit` 等于当前 `HEAD`，跑一次 `-VerifyOnly` 通过后可以直接复用。
 
-```powershell
-./scripts/prepare-windows-runtime.ps1 -JdkHome <JDK21> -OutputDirectory ./target/custom-runtime/runtime-<M1短SHA>
-./scripts/prepare-windows-runtime.ps1 -VerifyOnly -OutputDirectory ./target/custom-runtime/runtime-<M1短SHA>
-./scripts/build-windows-minimal.ps1 -RuntimeDirectory ./target/custom-runtime/runtime-<M1短SHA> -PerlDirectory <Perl>
-```
+### 阶段 4 构建安装包
 
-第三条命令**不要带 `-Build`**，只生成配置与资源。输出目录必须不存在；已存在说明输入过期，换新目录。
+切到 Git Bash，导入 VS x64 链接环境与本机工具路径，设置 `NODE_OPTIONS` 和缓存指纹变量后执行 `pnpm exec tauri build --bundles nsis`，命令超时按 60 分钟申请。具体脚本与缓存避坑见 [发布构建与门禁手册](references/build.md)。
 
-只出包入口的复用规则：若 `runtime-<HEAD短SHA>` 已存在且 `runtime-manifest.json` 的 `sourceCommit` 等于 `HEAD`，跑一次 `-VerifyOnly` 后直接复用；否则新建。
+不要直接调用 PowerShell 脚本的 `-Build` 分支，PowerShell 工具 10 分钟的硬超时会把冷编译中途杀掉；也不要挂 Monitor，万一中途中断，用原命令重跑就能复用 Cargo 中间产物。
 
-## 阶段 4：构建
+### 阶段 5 解包验证
 
-在 bash 中执行，超时设 3600000：
+用 `scripts/verify-windows-minimal.ps1` 对新生成的 NSIS 安装包做 7-Zip 解包自检，输出目录必须不存在。全部检查 PASS 后，记下安装包文件名、字节大小和 SHA-256。
 
-```bash
-source target/custom-runtime/vs-env.sh
-export PATH="<Node>:/c/nvm4w/nodejs:<Perl>:$PATH"
-export NODE_OPTIONS=--max-old-space-size=12288
-export VCINSTALLDIR='C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\'
-export VSCMD_ARG_TGT_ARCH=x64
-pnpm exec tauri build --bundles nsis --config target/custom-runtime/windows-minimal/tauri-minimal.conf.json
-```
+### 阶段 6 更新交接文档并提交
 
-- 不要用 PowerShell 的 `-Build` 分支：PowerShell 工具超时硬顶 10 分钟，冷编译必被杀。
-- 不要用 Monitor；中断就用同一条命令重跑，cargo 会复用中间产物。
-- 保持 `VCINSTALLDIR` / `VSCMD_ARG_TGT_ARCH` 与已有 release 指纹一致，并提供 VS 的 `LIB`/`INCLUDE`；否则要么重编 openssl-sys，要么链接报缺 `kernel32.lib`。
-
-## 阶段 5：验证
+把本次发布的新事实补进 `handoff.md`，包括最新功能或合并提交 `M1`、上游基线、应用与插件版本、安装包路径与大小、SHA-256、验证结果、测试套件按策略跳过说明以及运行时 `sourceCommit`。接着按英文 conventional commits 规范提交文档改动 `M2`，例如下面这条命令。
 
 ```powershell
-./scripts/verify-windows-minimal.ps1 -InstallerPath ./target/release/bundle/nsis/DBX_<版本>_x64-setup.exe -OutputDirectory ./target/custom-runtime/package-check-<时间戳>
-```
-
-必须 PASS；记录安装包大小与 SHA-256。输出目录必须不存在。
-
-## 阶段 6：文档提交
-
-更新 `handoff.md`：当前提交 M1、上游基线、版本与插件版本、安装包路径/大小/SHA-256、验证结论、"测试套件按策略跳过"、运行时 `sourceCommit`。提交 M2：
-
-```bash
 git add handoff.md
-git commit -m "docs: 记录 main 合并与 <版本> 最小包验证"
+git commit -m "docs: record <version> merge and minimal installer verification"
 ```
 
-## 阶段 7：推送
+### 阶段 7 推送到远端
 
-```bash
+推送前先确认本地 `dev` 没有落后于远端。
+
+```powershell
 git fetch origin dev
-git rev-list --left-right --count origin/dev...dev   # 左侧必须为 0
+git rev-list --left-right --count origin/dev...dev
 git push origin dev
 ```
 
-远端有新提交时停下报告，不要 force push。
+第二条命令输出的左侧数字必须为 `0`。只要远端多出了新提交就停下汇报，绝不 force push。
 
-## 阶段 8：清理
+### 阶段 8 清理临时产物
 
-按 [references/build.md](references/build.md) 的保留清单执行：
+照 [发布构建与门禁手册](references/build.md) 末尾的清理清单删掉构建日志、`package-check-*`、过期 `runtime-*` 和临时目录，保留安装包、当前 `runtime-<短SHA>`、`windows-minimal-resources/`、`custom-runtime-cache/` 和 `target/release`。如果要删 `target/debug`，先报占用空间，等用户确认再动。
 
-- 删除：构建日志、`package-check-*`、旧 `runtime-*`、临时配置目录。
-- 保留：安装包、当前 `runtime-<M1短SHA>`、`windows-minimal-resources/`、`custom-runtime-cache/`、`target/release`。
-- `target/debug` 先报占用，用户确认后才删。
+## 失败处理与硬规矩
 
-## 失败处理
+任何阶段报错都立刻停下，汇报清楚卡在哪一步和错误摘要，不写 `handoff.md`，不提交 `M2`，也不推送。已经生成的本地合并提交 `M1` 留在本地，问题修好后从失败的阶段继续。
 
-任何阶段失败：停下，输出错误摘要；不写 handoff、不提交 M2、不推送。M1 留在本地，修复后从失败阶段继续。
-
-## 原则
-
-- 不复制 handoff 的状态；skill 只维护流程与门禁。
-- 不 force push，不改写已推送的历史。
-- 不跳过阶段 2 的两项检查；`node --test` 保护的是编译缓存复用。
-- 定制点核对以实际代码为准，不信任"文本合并无冲突"。
+整个过程守住四条底线。不把 `handoff.md` 里的动态状态抄进 skill 文档；不 force push，也不改写已推送历史；不跳过阶段 2 的任何一项默认门禁，尤其不要省掉保护编译缓存的 `node --test`；定制点核对一律查真实代码，不拿“文本合并没冲突”当结论。
