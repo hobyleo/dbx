@@ -7,12 +7,12 @@
 | 项目 | 当前值 |
 | --- | --- |
 | 工作分支 | `dev` |
-| 最新功能提交 | `cf2168e26`（本次文档整理前） |
-| 最近一次安装包构建来源 | `d43bccc30`（`cf2168e26` 尚未重打安装包） |
-| 上游对比基线 | `origin/main`，提交 `a9c497363`（2026-11-30 已同步，本地 `main` 已快进） |
+| 最新提交 | `c28e5ed04`（合并上游 `0.6.76` 到 `0.6.77`，本次文档更新前） |
+| 最近一次安装包构建来源 | `c28e5ed04`（运行时 `sourceCommit` 为 `c28e5ed04313717ce8964f6e976b1cfbfd4cb140`） |
+| 上游对比基线 | `origin/main`，提交 `2561a92eb`（2026-12-04 已同步，本地 `main` 已快进） |
 | 远程仓库 | `origin` 指向 `https://github.com/hobyleo/dbx.git` |
-| 应用与组件版本 | DBX `0.6.76`、定制 JDBC 插件 `0.1.57`、jTDS `1.3.1`、锁定的 JDK `21.0.13+9-LTS` |
-| 定制差异规模 | 相对 `origin/main` 改动 79 个文件，新增 3693 行，删除 331 行（不含本次文档重写） |
+| 应用与组件版本 | DBX `0.6.77`、定制 JDBC 插件 `0.1.58`、jTDS `1.3.1`、锁定的 JDK `21.0.13+9-LTS` |
+| 定制差异规模 | 相对 `origin/main` 改动 77 个文件，新增 3326 行，删除 331 行（不含本次文档更新） |
 
 说明一下口径。文中写到“已实现”，只代表代码里有对应逻辑，不代表所有真实环境都验收过。随上游合进来的能力也不算在本分支的定制清单里。
 
@@ -104,6 +104,8 @@ Web 端分别运行 `pnpm dev:web` 和 `pnpm dev:backend`。前端类型检查�
 | `8890f64fa` | 合并上游 `a9c497363`，同步应用到 `0.6.76`、JDBC 插件到 `0.1.57` |
 | `d43bccc30` | 规范提交历史并补齐发版门禁，也是最近一次构建安装包的基线 |
 | `cf2168e26` | 新增 Windows Sybase `dsedit` 工具，并在工具栏设置与搜索中隐藏 `checkUpdates` |
+| `04f911160` | 重写并精简定制交接文档与发布技能手册 |
+| `c28e5ed04` | 合并上游 `2561a92eb`（125 个提交），同步应用到 `0.6.77`、JDBC 插件与运行时锁到 `0.1.58` |
 
 每次同步上游时，如果 JDBC 插件版本变了，至少要联动核对 `plugins/jdbc/build.gradle`、`plugins/jdbc/manifest.json` 和 `scripts/windows-runtime.lock.json` 三处，文本合并没冲突不代表版本和行为没飘。
 
@@ -111,8 +113,9 @@ Web 端分别运行 `pnpm dev:web` 和 `pnpm dev:backend`。前端类型检查�
 
 ### 已经跑过的检查
 
-- **2026-12-04（`cf2168e26`，`dsedit` 与工具栏更新项隐藏）**。跑过 `DseditDialog.spec.ts`、`AppToolbar.dseditEntry.spec.ts`、`settingsSearch.spec.ts`、`settingsTransfer.spec.ts` 等 6 个前端 spec，166 个用例全过；跑过 `sync-connection-types --check`、全量 `oxfmt --check`（4285 个文件）、`pnpm lint`（0 错误，60 警告，上游阈值 61）和 `vue-tsc --noEmit`；Rust 侧通过 `rustfmt --check`、`cargo check --tests` 和 `dsedit.rs` 8 个单元测试；本机用 `pnpm dev:tauri` 编译启动了桌面端。这一版还没有重新打 NSIS 精简安装包。
-- **2026-12-01（`d43bccc30`，规范历史后重建安装包）**。通过发版默认门禁（生成物校验、格式、lint、`build-desktop-preserve.test.mjs`、类型检查），打出的 `DBX_0.6.76_x64-setup.exe`（45,991,665 字节，SHA-256 `2b0b6d9afa5aa9f3eb77859d3d0091f8afac8039489120deb4a0e7907edaa2e4`）通过 `verify-windows-minimal.ps1` 全部 6 项解包检查。那次构建因环境中途缺 Windows SDK `LIB` 路径触发了 `libsqlite3-hotbundle` 到 `dbx` 的整链重编，耗时 39 分 02 秒，未重编 `openssl-sys`。按发布策略未重跑 Vitest、JDBC Gradle 和 Cargo 套件。
+- **2026-12-04（`c28e5ed04`，合并上游 `0.6.77` 并构建最小安装包）**。通过发版默认六项门禁，包括 `pnpm install --frozen-lockfile`、`sync-connection-types --check`（89 个连接类型，111 个配置档）、全量 `oxfmt --check`（4339 个文件）、`pnpm lint`（0 错误，59 警告，上限 61）、`build-desktop-preserve.test.mjs`（1/1）和 `pnpm typecheck`。`runtime-c28e5ed04`（418 个文件，JDBC 插件 `0.1.58`，`sourceCommit` 为 `c28e5ed04313717ce8964f6e976b1cfbfd4cb140`）通过 `-VerifyOnly`。打出的 `target/release/bundle/nsis/DBX_0.6.77_x64-setup.exe`（46,470,452 字节，SHA-256 `6f6bb0ff8198403737f2af3f0aefee5ec5481c8ab5eb66afca72de18a46bcbc9`）通过 `verify-windows-minimal.ps1` 全部 6 项解包检查。因上游合并引起依赖变化，构建触发了 `openssl-sys` 重编，总耗时 39 分 00 秒（Rust release 编译 37 分 34 秒）。测试套件按策略跳过（未重跑 Vitest、JDBC Gradle 测试和 Cargo 套件）。
+- **2026-12-04（`cf2168e26`，`dsedit` 与工具栏更新项隐藏）**。跑过 `DseditDialog.spec.ts`、`AppToolbar.dseditEntry.spec.ts`、`settingsSearch.spec.ts`、`settingsTransfer.spec.ts` 等 6 个前端 spec，166 个用例全过；跑过 `sync-connection-types --check`、全量 `oxfmt --check`（4285 个文件）、`pnpm lint`（0 错误，60 警告，上游阈值 61）和 `vue-tsc --noEmit`；Rust 侧通过 `rustfmt --check`、`cargo check --tests` 和 `dsedit.rs` 8 个单元测试；本机用 `pnpm dev:tauri` 编译启动了桌面端。
+- **2026-12-01（`d43bccc30`，规范历史后重建安装包）**。通过发版默认门禁，打出的 `DBX_0.6.76_x64-setup.exe`（45,991,665 字节，SHA-256 `2b0b6d9afa5aa9f3eb77859d3d0091f8afac8039489120deb4a0e7907edaa2e4`）通过 `verify-windows-minimal.ps1` 全部 6 项解包检查。测试套件按策略跳过。
 
 日常回归常用命令整理在 [发布构建与门禁手册](skills/dbx-release/references/build.md)。如果是改了 Sybase 或 `dsedit` 代码，顺手跑一下对应的 Vitest spec 即可，这台机器上全量 Vitest 有 39 个环境相关失败，不要拿全量结果当门禁。
 
