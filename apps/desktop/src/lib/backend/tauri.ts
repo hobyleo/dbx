@@ -1477,6 +1477,19 @@ export async function listSystemFonts(): Promise<string[]> {
   return invoke("list_system_fonts");
 }
 
+export interface SybaseDseditConfig {
+  host: string;
+  port: string;
+}
+
+export async function readSybaseDsedit(): Promise<SybaseDseditConfig> {
+  return invoke("read_sybase_dsedit");
+}
+
+export async function saveSybaseDsedit(host: string, port: string): Promise<void> {
+  return invoke("save_sybase_dsedit", { host, port });
+}
+
 export async function listSshConfigHosts(): Promise<SshConfigHostEntry[]> {
   return invoke("list_ssh_config_hosts");
 }

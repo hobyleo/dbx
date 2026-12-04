@@ -4519,7 +4519,7 @@ function buildSettingsExportPayload(): string {
       // real tray/close preferences on import.
       desktopSettings: isWeb ? undefined : pickTransferableDesktopSettings(settingsStore.desktopSettings),
     },
-    isWeb ? { omitToolbarItemKeys: ["alwaysOnTop"] } : {},
+    isWeb ? { omitToolbarItemKeys: ["alwaysOnTop", "dsedit"] } : {},
   );
 }
 

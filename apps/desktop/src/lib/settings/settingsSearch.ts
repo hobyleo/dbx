@@ -1,5 +1,6 @@
 import type { ToolbarItemKey } from "@/lib/settings/toolbarCustomization";
-import { getPlatform } from "@/lib/backend/platform";
+import { getPlatform, isWindows } from "@/lib/backend/platform";
+import { OFFICIAL_UPDATE_POLICY } from "@/lib/updates/officialUpdatePolicy";
 import { SQL_VARIABLE_SYNTAX_KEYS, SQL_VARIABLE_SYNTAX_TOKENS } from "@/lib/sql/sqlVariableSyntax";
 import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
 import { MCP_TOOL_OPTIONS, MCP_EXECUTION_MODE_COLUMNS } from "@/lib/mcp/mcpPolicySelection";
@@ -71,7 +72,11 @@ type ToolbarVisibilityItemKey = ToolbarItemKey;
 export type ToolbarVisibilityItem = ({ key: ToolbarVisibilityItemKey; titleKey: string; title?: never } | { key: ToolbarVisibilityItemKey; title: string; titleKey?: never }) & {
   /** The matching toolbar button can only exist in the desktop app, so the Web build hides the switch. */
   desktopOnly?: true;
+  /** The matching toolbar button only exists in the Windows desktop app. */
+  windowsDesktopOnly?: true;
   webOnly?: true;
+  /** Hidden whenever official app updates are disabled by build policy. */
+  officialAppUpdateOnly?: true;
 };
 
 /**
@@ -86,6 +91,7 @@ export const TOOLBAR_VISIBILITY_ITEMS: readonly ToolbarVisibilityItem[] = [
   { key: "recentClosedTabs", titleKey: "tabs.recentClosedTitle" },
   { key: "databaseBackups", titleKey: "databaseBackup.title" },
   { key: "mcpSettings", titleKey: "settings.openMcpSettings" },
+  { key: "dsedit", title: "dsedit", windowsDesktopOnly: true },
   { key: "exportProgress", titleKey: "settings.toolbarExportProgress" },
   { key: "settings", titleKey: "settings.title" },
   { key: "logout", titleKey: "auth.logout", webOnly: true },
@@ -96,7 +102,7 @@ export const TOOLBAR_VISIBILITY_ITEMS: readonly ToolbarVisibilityItem[] = [
   { key: "sqlFile", titleKey: "sqlFile.title" },
   { key: "schemaDiff", titleKey: "diff.title" },
   { key: "dataCompare", titleKey: "dataCompare.title" },
-  { key: "checkUpdates", titleKey: "updates.check" },
+  { key: "checkUpdates", titleKey: "updates.check", officialAppUpdateOnly: true },
   { key: "sqlLibrary", titleKey: "sqlLibrary.title" },
   { key: "sqlFileTree", titleKey: "sqlFileTree.title" },
   { key: "history", titleKey: "history.title" },
@@ -110,9 +116,9 @@ export function toolbarVisibilityItemLabel(item: ToolbarVisibilityItem, translat
   return item.titleKey ? translate(item.titleKey) : (item.title ?? "");
 }
 
-/** Desktop-only toolbar switches are hidden in the Web build, where the matching button can never render. */
-export function visibleToolbarVisibilityItems(items: readonly ToolbarVisibilityItem[], isWeb: boolean): ToolbarVisibilityItem[] {
-  return items.filter((item) => (!item.desktopOnly || !isWeb) && (!item.webOnly || isWeb));
+/** Platform- and policy-gated toolbar switches stay hidden where the matching button can never render. */
+export function visibleToolbarVisibilityItems(items: readonly ToolbarVisibilityItem[], isWeb: boolean, isWindowsPlatform = isWindows()): ToolbarVisibilityItem[] {
+  return items.filter((item) => (!item.desktopOnly || !isWeb) && (!item.windowsDesktopOnly || (!isWeb && isWindowsPlatform)) && (!item.webOnly || isWeb) && (!item.officialAppUpdateOnly || OFFICIAL_UPDATE_POLICY.app));
 }
 
 export function createToolbarVisibilitySettingsSearchDefinitions(items: readonly ToolbarVisibilityItem[] = TOOLBAR_VISIBILITY_ITEMS): SettingsSearchDefinition[] {
@@ -121,11 +127,13 @@ export function createToolbarVisibilitySettingsSearchDefinitions(items: readonly
     category: "appearance",
     ...(item.titleKey ? { titleKey: item.titleKey } : { title: item.title }),
     targetId: "appearance",
-    ...(item.desktopOnly ? { visible: desktopOnly } : item.webOnly ? { visible: webOnly } : {}),
+    ...(item.officialAppUpdateOnly ? { visible: officialAppUpdateOnly } : item.windowsDesktopOnly ? { visible: windowsDesktopOnly } : item.desktopOnly ? { visible: desktopOnly } : item.webOnly ? { visible: webOnly } : {}),
   }));
 }
 
 const desktopOnly = (context: SettingsSearchContext) => !context.isWeb;
+const windowsDesktopOnly = (context: SettingsSearchContext) => !context.isWeb && isWindows();
+const officialAppUpdateOnly = () => OFFICIAL_UPDATE_POLICY.app;
 const webOnly = (context: SettingsSearchContext) => context.isWeb;
 const sqlServerSpaceCompletionVisible = (context: SettingsSearchContext) => context.hasSqlServerConnection === true || context.sqlServerSpaceConfirmsCompletionEnabled === true;
 

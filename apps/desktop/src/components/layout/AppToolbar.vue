@@ -29,6 +29,7 @@ import {
   PinOff,
   CalendarClock,
   Waypoints,
+  ServerCog,
   RefreshCw,
   AppWindow,
   PanelsTopLeft,
@@ -48,10 +49,13 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { isSystemAppThemeMode, type AppThemeMode } from "@/lib/app/appTheme";
 import { formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { OFFICIAL_UPDATE_POLICY } from "@/lib/updates/officialUpdatePolicy";
+import { isWindows } from "@/lib/backend/platform";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
+const DseditDialog = defineAsyncComponent(() => import("@/components/layout/DseditDialog.vue"));
 const showRecentClosedTabs = ref(false);
+const showDseditDialog = ref(false);
 
 const props = defineProps<{
   isDark: boolean;
@@ -132,6 +136,7 @@ watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => OFFICIAL_UPDATE_POLICY.app && toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
+const canUseDsedit = isDesktop && isWindows();
 const workspaceWindowCaption = computed(() => {
   if (!isDesktop) return "";
   if (props.workspaceWindowLabel === "main") return t("contextMenu.mainWindow");
@@ -712,6 +717,7 @@ const toolbarMenuItemKeys: Record<string, string> = {
   "data-compare": "dataCompare",
   "database-backups": "databaseBackups",
   "mcp-settings": "mcpSettings",
+  dsedit: "dsedit",
   "new-connection": "newConnection",
   "new-query": "newQuery",
   settings: "settings",
@@ -808,6 +814,17 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       label: t("settings.openMcpSettings"),
       icon: Waypoints,
       action: () => emit("open-mcp-settings"),
+      disabled: false,
+    });
+  }
+  if (canUseDsedit && toolbarItems.value.dsedit !== false) {
+    items.push({
+      value: "dsedit",
+      label: "dsedit",
+      icon: ServerCog,
+      action: () => {
+        showDseditDialog.value = true;
+      },
       disabled: false,
     });
   }
@@ -1226,6 +1243,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 
     <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
+    <DseditDialog v-if="showDseditDialog" v-model:open="showDseditDialog" />
   </div>
 </template>
 

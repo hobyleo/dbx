@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { OFFICIAL_UPDATE_POLICY } from "@/lib/updates/officialUpdatePolicy";
 import {
   SETTINGS_SEARCH_DEFINITIONS,
   TOOLBAR_VISIBILITY_ITEMS,
@@ -367,17 +368,40 @@ describe("settings search", () => {
     expect(definitions).toContainEqual({ id: "appearance-toolbar-alwaysOnTop", category: "appearance", titleKey: "toolbar.alwaysOnTop", targetId: "appearance", visible: expect.any(Function) });
   });
 
-  it("keeps the desktop-only toolbar switch and its search entry out of the Web build", () => {
-    const desktopKeys = visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, false).map((item) => item.key);
-    const webKeys = visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, true).map((item) => item.key);
-    expect(desktopKeys).toEqual(TOOLBAR_VISIBILITY_ITEMS.filter((item) => !item.webOnly).map((item) => item.key));
+  it("keeps desktop-only, Windows-only, and disabled official-update toolbar switches hidden where unavailable", () => {
+    const windowsDesktopKeys = visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, false, true).map((item) => item.key);
+    const nonWindowsDesktopKeys = visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, false, false).map((item) => item.key);
+    const webKeys = visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, true, true).map((item) => item.key);
+
+    expect(windowsDesktopKeys).toEqual(TOOLBAR_VISIBILITY_ITEMS.filter((item) => !item.webOnly && (!item.officialAppUpdateOnly || OFFICIAL_UPDATE_POLICY.app)).map((item) => item.key));
+    expect(windowsDesktopKeys).toContain("dsedit");
+    expect(nonWindowsDesktopKeys).not.toContain("dsedit");
     expect(webKeys).not.toContain("alwaysOnTop");
+    expect(webKeys).not.toContain("dsedit");
     expect(webKeys).toContain("theme");
+    expect(windowsDesktopKeys).not.toContain("checkUpdates");
+    expect(webKeys).not.toContain("checkUpdates");
 
     const definitions = createToolbarVisibilitySettingsSearchDefinitions();
     const entryIds = (isWeb: boolean) => resolveSettingsSearchEntries(definitions, { isWeb, visibleCategories: new Set<SettingsCategory>(["appearance"]) }, (key) => key, categoryLabels).map((entry) => entry.id);
     expect(entryIds(false)).toContain("appearance-toolbar-alwaysOnTop");
     expect(entryIds(true)).not.toContain("appearance-toolbar-alwaysOnTop");
+    expect(entryIds(false)).not.toContain("appearance-toolbar-checkUpdates");
+    expect(entryIds(true)).not.toContain("appearance-toolbar-checkUpdates");
+  });
+
+  it("exposes dsedit search entry only on Windows desktop", () => {
+    const definitions = createToolbarVisibilitySettingsSearchDefinitions();
+    const originalUserAgent = navigator.userAgent;
+    const entryIds = (isWeb: boolean) => resolveSettingsSearchEntries(definitions, { isWeb, visibleCategories: new Set<SettingsCategory>(["appearance"]) }, (key) => key, categoryLabels).map((entry) => entry.id);
+
+    vi.stubGlobal("navigator", { ...navigator, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    try {
+      expect(entryIds(false)).toContain("appearance-toolbar-dsedit");
+      expect(entryIds(true)).not.toContain("appearance-toolbar-dsedit");
+    } finally {
+      vi.stubGlobal("navigator", { ...navigator, userAgent: originalUserAgent });
+    }
   });
 
   it("indexes the existing descriptions for fixed appearance controls", () => {

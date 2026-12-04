@@ -14818,4 +14818,14 @@ export default withEnglishFallback({
     authFailed: "无法检查 DBX 登录状态。",
     retry: "重试",
   },
+  dsedit: {
+    ip: "IP",
+    port: "端口",
+    saveSuccess: "已保存 dsedit 配置",
+    ipRequired: "请输入 IP",
+    ipInvalid: "IP 不能包含逗号或空白字符",
+    portInvalid: "端口必须为 1–65535 的整数",
+    loadFailed: "读取配置失败：{message}",
+    saveFailed: "保存配置失败：{message}",
+  },
 });

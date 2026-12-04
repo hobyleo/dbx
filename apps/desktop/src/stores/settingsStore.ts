@@ -1315,6 +1315,7 @@ export interface ToolbarItems {
   pinnedMenuItems: ToolbarMenuItemKey[];
   databaseBackups: boolean;
   mcpSettings: boolean;
+  dsedit: boolean;
   exportProgress: boolean;
   settings: boolean;
   logout: boolean;
@@ -1348,6 +1349,7 @@ export const DEFAULT_TOOLBAR_ITEMS: ToolbarItems = {
   pinnedMenuItems: [],
   databaseBackups: true,
   mcpSettings: true,
+  dsedit: true,
   exportProgress: true,
   settings: true,
   logout: true,
@@ -2113,6 +2115,7 @@ function normalizeToolbarItems(items: Partial<ToolbarItems> | undefined): Toolba
     pinnedMenuItems: normalizePinnedToolbarMenuItems(items.pinnedMenuItems),
     databaseBackups: items.databaseBackups ?? defaults.databaseBackups,
     mcpSettings: items.mcpSettings ?? defaults.mcpSettings,
+    dsedit: items.dsedit ?? defaults.dsedit,
     exportProgress: items.exportProgress ?? defaults.exportProgress,
     settings: items.settings ?? defaults.settings,
     logout: items.logout ?? defaults.logout,

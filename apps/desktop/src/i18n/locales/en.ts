@@ -14863,4 +14863,14 @@ export default {
     authFailed: "Unable to check DBX authentication.",
     retry: "Retry",
   },
+  dsedit: {
+    ip: "IP",
+    port: "Port",
+    saveSuccess: "Saved dsedit configuration",
+    ipRequired: "Please enter an IP",
+    ipInvalid: "IP cannot contain commas or whitespace",
+    portInvalid: "Port must be an integer between 1 and 65535",
+    loadFailed: "Failed to load configuration: {message}",
+    saveFailed: "Failed to save configuration: {message}",
+  },
 };

@@ -14109,4 +14109,14 @@ export default withEnglishFallback({
     noEligibleColumns: "暫無支援的欄位",
     bucketCountHint: "自動桶數由資料庫根據叢集資源和資料量決定，並不固定；填寫數字則每個分割區使用指定桶數。",
   },
+  dsedit: {
+    ip: "IP",
+    port: "連接埠",
+    saveSuccess: "已儲存 dsedit 設定",
+    ipRequired: "請輸入 IP",
+    ipInvalid: "IP 不能包含逗號或空白字元",
+    portInvalid: "連接埠必須為 1–65535 的整數",
+    loadFailed: "讀取設定失敗：{message}",
+    saveFailed: "儲存設定失敗：{message}",
+  },
 });

@@ -1,7 +1,7 @@
 import type { TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
-import type { SqlFileEncoding } from "./tauri";
+import type { SqlFileEncoding, SybaseDseditConfig } from "./tauri";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoRestoreSourcePreview, MongoDatabaseDumpRequest, MongoDatabaseRestoreRequest, MongoDatabaseDumpProgress } from "./mongodbDumpTypes";
@@ -726,6 +726,14 @@ export async function decryptConfig(payload: unknown, passphrase: string): Promi
 
 export async function listSystemFonts(): Promise<string[]> {
   return get("/api/system/fonts");
+}
+
+export async function readSybaseDsedit(): Promise<SybaseDseditConfig> {
+  throw new Error("dsedit is only supported in the Windows desktop app");
+}
+
+export async function saveSybaseDsedit(_host: string, _port: string): Promise<void> {
+  throw new Error("dsedit is only supported in the Windows desktop app");
 }
 
 export async function listSshConfigHosts(): Promise<SshConfigHostEntry[]> {

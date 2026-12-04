@@ -546,6 +546,8 @@ export const readUserSkills = forward("readUserSkills");
 
 // System
 export const listSystemFonts = forward("listSystemFonts");
+export const readSybaseDsedit = forward("readSybaseDsedit");
+export const saveSybaseDsedit = forward("saveSybaseDsedit");
 export const listSshConfigHosts = forward("listSshConfigHosts");
 export const listLocalSshKeys = forward("listLocalSshKeys");
 
@@ -1291,6 +1293,7 @@ export type {
   GlobalSearchMatch,
   GlobalSearchSettings,
   McpKeychainAccess,
+  SybaseDseditConfig,
 } from "@/lib/backend/tauri";
 
 // MQTT

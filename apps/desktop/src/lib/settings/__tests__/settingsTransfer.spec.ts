@@ -277,7 +277,7 @@ describe("settingsTransfer", () => {
   });
 
   it("keeps legacy toolbar objects partial during import", () => {
-    const fieldsAddedByToolbarCustomization = new Set(["newConnection", "newQuery", "openSql", "databaseBackups", "mcpSettings", "exportProgress", "settings", "logout"]);
+    const fieldsAddedByToolbarCustomization = new Set(["newConnection", "newQuery", "openSql", "databaseBackups", "mcpSettings", "dsedit", "exportProgress", "settings", "logout"]);
     const legacyToolbarItems = Object.fromEntries(Object.entries(DEFAULT_EDITOR_SETTINGS.toolbarItems).filter(([key]) => !fieldsAddedByToolbarCustomization.has(key)));
     const result = parseSettingsTransferFile(fileWith({ toolbarItems: legacyToolbarItems }));
     expect(result.ok).toBe(true);

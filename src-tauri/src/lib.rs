@@ -3474,6 +3474,8 @@ pub fn run() {
             commands::agents::import_agent_driver_cmd,
             commands::agents::import_agent_jar_cmd,
             commands::system_fonts::list_system_fonts,
+            commands::dsedit::read_sybase_dsedit,
+            commands::dsedit::save_sybase_dsedit,
             commands::ssh_config::list_ssh_config_hosts,
             commands::ssh_keys::list_local_ssh_keys,
             commands::ssh_prompt::ssh_prompt_ready,
