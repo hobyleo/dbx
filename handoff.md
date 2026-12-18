@@ -60,9 +60,9 @@ jTDS 同时支持 SQL Server 和 Sybase，代码里专门把两者拆开，避�
 
 ### Windows Sybase `dsedit` 工具
 
-很多老业务程序依赖本机 Sybase Open Client 的 `C:\sybase\client\ini\sql.ini`。我们在 Windows 桌面端（Tauri）的顶部工具栏“更多工具”下拉菜单里加了一个 `dsedit` 入口（`ServerCog` 图标，默认显示），并在设置里的工具栏定制中支持开关、排序和固定到主工具栏。Web 端和非 Windows 系统看不到这个入口，Web 配置导出也会自动排除 `dsedit`。
+很多老业务程序依赖本机 Sybase Open Client 的 `C:\sybase\ini\sql.ini` 和 `C:\sybase\client\ini\sql.ini`。我们在 Windows 桌面端（Tauri）的顶部工具栏“更多工具”下拉菜单里加了一个 `dsedit` 入口（`ServerCog` 图标，默认显示），并在设置里的工具栏定制中支持开关、排序和固定到主工具栏。Web 端和非 Windows 系统看不到这个入口，Web 配置导出也会自动排除 `dsedit`。
 
-点开弹窗后标题固定叫 `dsedit`，无论中英文界面都不翻译，界面里只有 IP 和端口两行输入框，没有占位文字。打开时自动聚焦 IP，按 `Enter` 保存，按 `Esc` 或点取消直接关闭不写文件。读写规则走严格匹配，区分大小写也不裁剪行首尾空格，只处理 `[pos_server]` 节下的 `TCP` 协议项。读的时候优先取 `master=TCP,<ip>,<port>`，缺少 `master=` 才回退 `query=`，文件、节或有效项缺失时填默认空 IP 和端口 `5000`。写的时候把 `master=` 和 `query=` 一起写成 `TCP,<ip>,<port>`，目录、文件或 `[pos_server]` 节不存在就自动补出来；已有文件按原始字节保留其他节、其他键、GBK/ANSI 注释和原有换行符，并清理节里重复的 `master=`/`query=` 行。
+点开弹窗后标题固定叫 `dsedit`，无论中英文界面都不翻译，界面里只有 IP 和端口两行输入框，没有占位文字。打开时自动聚焦 IP，按 `Enter` 保存，按 `Esc` 或点取消直接关闭不写文件。读写规则走严格匹配，区分大小写也不裁剪行首尾空格，只处理 `[pos_server]` 节下的 `TCP` 协议项。读的时候按 `C:\sybase\ini\sql.ini` -> `C:\sybase\client\ini\sql.ini` 顺序回退，节内优先取 `master=TCP,<ip>,<port>`，缺少 `master=` 才回退 `query=`，文件、节或有效项缺失时填默认空 IP 和端口 `5000`。写的时候复用同一套逻辑同时更新两个 `sql.ini`，把 `master=` 和 `query=` 一起写成 `TCP,<ip>,<port>`，目录、文件或 `[pos_server]` 节不存在就自动补出来；已有文件按原始字节保留其他节、其他键、GBK/ANSI 注释和原有换行符，清理节里重复的 `master=`/`query=` 行，并保证不同节之间以及文件末尾恰好保留一行空白行。
 
 IP 必填且不能有逗号和空白，端口必填且必须在 `1` 到 `65535` 之间，清空端口会直接报错，不会静默填回 `5000`。写文件遇到权限问题不做 UAC 提权，留在弹窗里直接提示错误。这个工具只管本机 `sql.ini`，和 DBX 自己保存的 Sybase 连接互不干扰。
 
@@ -129,7 +129,7 @@ pnpm exec vitest run apps/desktop/src/components/layout/__tests__/DseditDialog.s
 - [ ] 真实 ASE 12 服务器验证结构化连接、手填 URL 连接、切库、读 `dbo` 及其他所有者对象、中文 cp936 读写、带排序的连续分页、查询取消与重连。如果业务要用写语句、事务、DDL 或存储过程编辑，单独测，别拿只读验证顶替。
 - [ ] 干净 Windows 机器测试全新安装、旧版覆盖升级、缺 Java 与缺 WebView2 的联网下载过程，以及下载 Java 中途取消连接的行为。
 - [ ] 核对界面里客户端和 JDBC 官方更新入口都已隐藏（包括工具栏设置里的「检查更新」），而其他驱动、MCP 和插件更新还能正常用。
-- [ ] 在 Windows 桌面端验证 `dsedit` 弹窗读写 `C:\sybase\client\ini\sql.ini` 的 `[pos_server]`，确认不破坏已有节和 GBK/ANSI 注释，且可在工具栏设置中开关、排序和固定；同时确认 Web 端不显示该入口。
+- [ ] 在 Windows 桌面端验证 `dsedit` 弹窗同时读写 `C:\sybase\ini\sql.ini` 与 `C:\sybase\client\ini\sql.ini` 的 `[pos_server]`，确认不破坏已有节和 GBK/ANSI 注释、节间与文件末尾恰好保留一行空白行，且可在工具栏设置中开关、排序和固定；同时确认 Web 端不显示该入口。
 - [ ] 连接树缓存恢复后没有残留转圈动画。
 
 ## 合并上游与已知边界

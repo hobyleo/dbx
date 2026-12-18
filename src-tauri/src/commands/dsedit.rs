@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 #[cfg(target_os = "windows")]
-const SYBASE_SQL_INI_PATH: &str = r"C:\sybase\client\ini\sql.ini";
+const SYBASE_SQL_INI_PATHS: [&str; 2] = [r"C:\sybase\ini\sql.ini", r"C:\sybase\client\ini\sql.ini"];
 const SYBASE_SECTION_LINE: &[u8] = b"[pos_server]";
 const MASTER_PREFIX: &[u8] = b"master=";
 const QUERY_PREFIX: &[u8] = b"query=";
@@ -26,6 +26,21 @@ impl Default for SybaseDseditConfig {
 struct RawLine<'a> {
     content: &'a [u8],
     ending: &'a [u8],
+}
+
+struct OwnedLine {
+    content: Vec<u8>,
+    ending: Vec<u8>,
+}
+
+impl From<&RawLine<'_>> for OwnedLine {
+    fn from(line: &RawLine<'_>) -> Self {
+        Self { content: line.content.to_vec(), ending: line.ending.to_vec() }
+    }
+}
+
+fn is_blank_line(content: &[u8]) -> bool {
+    content.iter().all(|b| b.is_ascii_whitespace())
 }
 
 fn split_raw_lines(bytes: &[u8]) -> Vec<RawLine<'_>> {
@@ -126,6 +141,40 @@ pub(crate) fn parse_sybase_dsedit_bytes(bytes: &[u8]) -> SybaseDseditConfig {
     first_master.or(first_query).and_then(parse_tcp_endpoint).unwrap_or_default()
 }
 
+fn normalize_section_spacing(lines: Vec<OwnedLine>, newline: &[u8]) -> Vec<u8> {
+    let mut normalized: Vec<OwnedLine> = Vec::with_capacity(lines.len() + 4);
+
+    for mut line in lines {
+        if line.ending.is_empty() {
+            line.ending = newline.to_vec();
+        }
+        if is_section_header(&line.content) {
+            while normalized.last().is_some_and(|prev| is_blank_line(&prev.content)) {
+                normalized.pop();
+            }
+            if !normalized.is_empty() {
+                normalized.push(OwnedLine { content: Vec::new(), ending: newline.to_vec() });
+            }
+        }
+        normalized.push(line);
+    }
+
+    while normalized.last().is_some_and(|prev| is_blank_line(&prev.content)) {
+        normalized.pop();
+    }
+    if !normalized.is_empty() {
+        normalized.push(OwnedLine { content: Vec::new(), ending: newline.to_vec() });
+    }
+
+    let total_len = normalized.iter().map(|line| line.content.len() + line.ending.len()).sum();
+    let mut out = Vec::with_capacity(total_len);
+    for line in normalized {
+        out.extend_from_slice(&line.content);
+        out.extend_from_slice(&line.ending);
+    }
+    out
+}
+
 pub(crate) fn update_sybase_dsedit_bytes(original: &[u8], host: &str, port: u16) -> Vec<u8> {
     let lines = split_raw_lines(original);
     let newline = lines.iter().find(|line| !line.ending.is_empty()).map(|line| line.ending).unwrap_or(DEFAULT_NEWLINE);
@@ -133,80 +182,55 @@ pub(crate) fn update_sybase_dsedit_bytes(original: &[u8], host: &str, port: u16)
     let query_line = format!("query=TCP,{host},{port}").into_bytes();
 
     let Some((section_start, section_end)) = find_pos_server_section(&lines) else {
-        let mut out = Vec::with_capacity(original.len() + master_line.len() + query_line.len() + 32);
-        out.extend_from_slice(original);
-        if !original.is_empty() && !original.ends_with(b"\n") {
-            out.extend_from_slice(newline);
-        }
-        out.extend_from_slice(SYBASE_SECTION_LINE);
-        out.extend_from_slice(newline);
-        out.extend_from_slice(&master_line);
-        out.extend_from_slice(newline);
-        out.extend_from_slice(&query_line);
-        out.extend_from_slice(newline);
-        return out;
+        let mut updated: Vec<OwnedLine> = lines.iter().map(OwnedLine::from).collect();
+        updated.push(OwnedLine { content: SYBASE_SECTION_LINE.to_vec(), ending: newline.to_vec() });
+        updated.push(OwnedLine { content: master_line, ending: newline.to_vec() });
+        updated.push(OwnedLine { content: query_line, ending: newline.to_vec() });
+        return normalize_section_spacing(updated, newline);
     };
 
-    let mut header_ending = lines[section_start].ending.to_vec();
-    let mut body: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(section_end - section_start + 2);
+    let mut body: Vec<OwnedLine> = Vec::with_capacity(section_end - section_start + 2);
     let mut replaced_master = false;
     let mut replaced_query = false;
 
     for line in &lines[section_start + 1..section_end] {
         if line.content.starts_with(MASTER_PREFIX) {
             if !replaced_master {
-                body.push((master_line.clone(), line.ending.to_vec()));
+                body.push(OwnedLine { content: master_line.clone(), ending: line.ending.to_vec() });
                 replaced_master = true;
             }
             continue;
         }
         if line.content.starts_with(QUERY_PREFIX) {
             if !replaced_query {
-                body.push((query_line.clone(), line.ending.to_vec()));
+                body.push(OwnedLine { content: query_line.clone(), ending: line.ending.to_vec() });
                 replaced_query = true;
             }
             continue;
         }
         // Keep unrelated lines verbatim as raw bytes so non-UTF-8 comments stay intact.
-        body.push((line.content.to_vec(), line.ending.to_vec()));
+        body.push(OwnedLine::from(line));
     }
 
     let mut missing = Vec::new();
     if !replaced_master {
-        missing.push((master_line, newline.to_vec()));
+        missing.push(OwnedLine { content: master_line, ending: newline.to_vec() });
     }
     if !replaced_query {
-        missing.push((query_line, newline.to_vec()));
+        missing.push(OwnedLine { content: query_line, ending: newline.to_vec() });
     }
 
     if !missing.is_empty() {
-        let insert_idx = body.iter().rposition(|(content, _)| !content.is_empty()).map(|idx| idx + 1).unwrap_or(0);
-        if insert_idx == 0 {
-            if header_ending.is_empty() {
-                header_ending = newline.to_vec();
-            }
-        } else if body[insert_idx - 1].1.is_empty() {
-            body[insert_idx - 1].1 = newline.to_vec();
-        }
+        let insert_idx = body.iter().rposition(|line| !is_blank_line(&line.content)).map(|idx| idx + 1).unwrap_or(0);
         body.splice(insert_idx..insert_idx, missing);
     }
 
-    let mut out = Vec::with_capacity(original.len() + 64);
-    for line in &lines[..section_start] {
-        out.extend_from_slice(line.content);
-        out.extend_from_slice(line.ending);
-    }
-    out.extend_from_slice(lines[section_start].content);
-    out.extend_from_slice(&header_ending);
-    for (content, ending) in body {
-        out.extend_from_slice(&content);
-        out.extend_from_slice(&ending);
-    }
-    for line in &lines[section_end..] {
-        out.extend_from_slice(line.content);
-        out.extend_from_slice(line.ending);
-    }
-    out
+    let mut updated = Vec::with_capacity(lines.len() + 2);
+    updated.extend(lines[..section_start].iter().map(OwnedLine::from));
+    updated.push(OwnedLine::from(&lines[section_start]));
+    updated.extend(body);
+    updated.extend(lines[section_end..].iter().map(OwnedLine::from));
+    normalize_section_spacing(updated, newline)
 }
 
 pub(crate) fn read_sybase_dsedit_from_path(path: &Path) -> Result<SybaseDseditConfig, String> {
@@ -217,29 +241,55 @@ pub(crate) fn read_sybase_dsedit_from_path(path: &Path) -> Result<SybaseDseditCo
     }
 }
 
-pub(crate) fn save_sybase_dsedit_to_path(path: &Path, host: &str, port: &str) -> Result<(), String> {
+pub(crate) fn read_sybase_dsedit_from_paths(paths: &[&Path]) -> Result<SybaseDseditConfig, String> {
+    for path in paths {
+        let config = read_sybase_dsedit_from_path(path)?;
+        if !config.host.is_empty() {
+            return Ok(config);
+        }
+    }
+    Ok(SybaseDseditConfig::default())
+}
+
+pub(crate) fn save_sybase_dsedit_to_paths(paths: &[&Path], host: &str, port: &str) -> Result<(), String> {
     validate_host(host)?;
     let parsed_port = validate_port(port)?;
 
-    let existing = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(err) => return Err(format!("Failed to read {}: {err}", path.display())),
-    };
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("Failed to create directory {}: {err}", parent.display()))?;
+    let mut prepared = Vec::with_capacity(paths.len());
+    for path in paths {
+        let existing = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(err) => return Err(format!("Failed to read {}: {err}", path.display())),
+        };
+        prepared.push((*path, update_sybase_dsedit_bytes(&existing, host, parsed_port)));
     }
 
-    let updated = update_sybase_dsedit_bytes(&existing, host, parsed_port);
-    fs::write(path, updated).map_err(|err| format!("Failed to write {}: {err}", path.display()))
+    for (path, updated) in prepared {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("Failed to create directory {}: {err}", parent.display()))?;
+        }
+        fs::write(path, updated).map_err(|err| format!("Failed to write {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn save_sybase_dsedit_to_path(path: &Path, host: &str, port: &str) -> Result<(), String> {
+    save_sybase_dsedit_to_paths(&[path], host, port)
+}
+
+#[cfg(target_os = "windows")]
+fn sybase_sql_ini_paths() -> [&'static Path; 2] {
+    SYBASE_SQL_INI_PATHS.map(Path::new)
 }
 
 #[tauri::command]
 pub async fn read_sybase_dsedit() -> Result<SybaseDseditConfig, String> {
     #[cfg(target_os = "windows")]
     {
-        tauri::async_runtime::spawn_blocking(|| read_sybase_dsedit_from_path(Path::new(SYBASE_SQL_INI_PATH)))
+        tauri::async_runtime::spawn_blocking(|| read_sybase_dsedit_from_paths(&sybase_sql_ini_paths()))
             .await
             .map_err(|err| format!("Task join error: {err}"))?
     }
@@ -253,11 +303,9 @@ pub async fn read_sybase_dsedit() -> Result<SybaseDseditConfig, String> {
 pub async fn save_sybase_dsedit(host: String, port: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        tauri::async_runtime::spawn_blocking(move || {
-            save_sybase_dsedit_to_path(Path::new(SYBASE_SQL_INI_PATH), &host, &port)
-        })
-        .await
-        .map_err(|err| format!("Task join error: {err}"))?
+        tauri::async_runtime::spawn_blocking(move || save_sybase_dsedit_to_paths(&sybase_sql_ini_paths(), &host, &port))
+            .await
+            .map_err(|err| format!("Task join error: {err}"))?
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -321,13 +369,13 @@ mod tests {
     }
 
     #[test]
-    fn save_creates_missing_directory_and_file_with_crlf() {
+    fn save_creates_missing_directory_and_file_with_crlf_and_trailing_blank_line() {
         let dir = unique_temp_dir("create");
         let path = dir.join("client").join("ini").join("sql.ini");
 
         save_sybase_dsedit_to_path(&path, "10.5.9.96", "5000").unwrap();
         let written = fs::read(&path).unwrap();
-        assert_eq!(written, b"[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n");
+        assert_eq!(written, b"[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n\r\n");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -348,33 +396,93 @@ mod tests {
         expected.extend_from_slice(b"; ");
         expected.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4]);
         expected.extend_from_slice(
-            b"\r\n[other_srv]\r\nmaster=TCP,1.2.3.4,4000\r\n\r\n[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nextra=keep\r\nquery=TCP,10.5.9.96,5000\r\n\r\n[tail]\r\nquery=TCP,9.9.9.9,9000\r\n",
+            b"\r\n\r\n[other_srv]\r\nmaster=TCP,1.2.3.4,4000\r\n\r\n[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nextra=keep\r\nquery=TCP,10.5.9.96,5000\r\n\r\n[tail]\r\nquery=TCP,9.9.9.9,9000\r\n\r\n",
         );
         assert_eq!(updated, expected);
     }
 
     #[test]
-    fn save_appends_section_when_missing_without_trailing_newline() {
+    fn save_appends_section_with_single_blank_line_between_sections_and_at_eof() {
         let original = b"[other]\r\nmaster=TCP,1.1.1.1,4100";
         let updated = update_sybase_dsedit_bytes(original, "10.5.9.96", 5000);
         assert_eq!(
             updated,
-            b"[other]\r\nmaster=TCP,1.1.1.1,4100\r\n[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n"
+            b"[other]\r\nmaster=TCP,1.1.1.1,4100\r\n\r\n[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn save_normalizes_blank_lines_across_sections_and_is_idempotent() {
+        let original = b" \r\n;; Sybase Interfaces file \r\n \r\n\r\n[other]\r\nmaster=TCP,1.1.1.1,4100\r\n[pos_server]\r\nmaster=TCP,2.2.2.2,4200\r\n   \r\n\r\n\r\n[tail]\r\nquery=TCP,9.9.9.9,9000\r\n\r\n   \r\n";
+        let expected = b" \r\n;; Sybase Interfaces file \r\n\r\n[other]\r\nmaster=TCP,1.1.1.1,4100\r\n\r\n[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n\r\n[tail]\r\nquery=TCP,9.9.9.9,9000\r\n\r\n";
+
+        let once = update_sybase_dsedit_bytes(original, "10.5.9.96", 5000);
+        assert_eq!(once, expected);
+
+        let twice = update_sybase_dsedit_bytes(&once, "10.5.9.96", 5000);
+        assert_eq!(twice, expected);
+    }
+
+    #[test]
+    fn read_from_paths_prefers_primary_and_falls_back_to_secondary() {
+        let dir = unique_temp_dir("read-multi");
+        let primary = dir.join("ini").join("sql.ini");
+        let secondary = dir.join("client").join("ini").join("sql.ini");
+
+        fs::create_dir_all(primary.parent().unwrap()).unwrap();
+        fs::create_dir_all(secondary.parent().unwrap()).unwrap();
+        fs::write(&primary, b";; header only\r\n \r\n").unwrap();
+        fs::write(&secondary, b"[pos_server]\r\nmaster=TCP,10.5.9.96,5001\r\nquery=TCP,10.5.9.96,5001\r\n\r\n")
+            .unwrap();
+
+        let fallback = read_sybase_dsedit_from_paths(&[primary.as_path(), secondary.as_path()]).unwrap();
+        assert_eq!(fallback, SybaseDseditConfig { host: "10.5.9.96".to_string(), port: "5001".to_string() });
+
+        fs::write(&primary, b"[pos_server]\r\nmaster=TCP,10.5.9.88,5002\r\nquery=TCP,10.5.9.88,5002\r\n\r\n").unwrap();
+        let preferred = read_sybase_dsedit_from_paths(&[primary.as_path(), secondary.as_path()]).unwrap();
+        assert_eq!(preferred, SybaseDseditConfig { host: "10.5.9.88".to_string(), port: "5002".to_string() });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_to_paths_updates_both_files_independently() {
+        let dir = unique_temp_dir("save-multi");
+        let primary = dir.join("ini").join("sql.ini");
+        let secondary = dir.join("client").join("ini").join("sql.ini");
+
+        fs::create_dir_all(primary.parent().unwrap()).unwrap();
+        fs::write(&primary, b" \r\n;; Sybase Interfaces file \r\n \r\n").unwrap();
+
+        save_sybase_dsedit_to_paths(&[primary.as_path(), secondary.as_path()], "10.5.9.96", "5000").unwrap();
+
+        assert_eq!(
+            fs::read(&primary).unwrap(),
+            b" \r\n;; Sybase Interfaces file \r\n\r\n[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n\r\n"
+        );
+        assert_eq!(
+            fs::read(&secondary).unwrap(),
+            b"[pos_server]\r\nmaster=TCP,10.5.9.96,5000\r\nquery=TCP,10.5.9.96,5000\r\n\r\n"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn save_rejects_invalid_host_and_port() {
         let dir = unique_temp_dir("invalid");
-        let path = dir.join("sql.ini");
+        let primary = dir.join("ini").join("sql.ini");
+        let secondary = dir.join("client").join("ini").join("sql.ini");
+        let paths = [primary.as_path(), secondary.as_path()];
 
-        assert!(save_sybase_dsedit_to_path(&path, "", "5000").is_err());
-        assert!(save_sybase_dsedit_to_path(&path, "10.5.9.96,1", "5000").is_err());
-        assert!(save_sybase_dsedit_to_path(&path, "10.5.9.96 ", "5000").is_err());
-        assert!(save_sybase_dsedit_to_path(&path, "10.5.9.96", "").is_err());
-        assert!(save_sybase_dsedit_to_path(&path, "10.5.9.96", "0").is_err());
-        assert!(save_sybase_dsedit_to_path(&path, "10.5.9.96", "65536").is_err());
-        assert!(save_sybase_dsedit_to_path(&path, "10.5.9.96", "50a0").is_err());
-        assert!(!path.exists());
+        assert!(save_sybase_dsedit_to_paths(&paths, "", "5000").is_err());
+        assert!(save_sybase_dsedit_to_paths(&paths, "10.5.9.96,1", "5000").is_err());
+        assert!(save_sybase_dsedit_to_paths(&paths, "10.5.9.96 ", "5000").is_err());
+        assert!(save_sybase_dsedit_to_paths(&paths, "10.5.9.96", "").is_err());
+        assert!(save_sybase_dsedit_to_paths(&paths, "10.5.9.96", "0").is_err());
+        assert!(save_sybase_dsedit_to_paths(&paths, "10.5.9.96", "65536").is_err());
+        assert!(save_sybase_dsedit_to_paths(&paths, "10.5.9.96", "50a0").is_err());
+        assert!(!primary.exists());
+        assert!(!secondary.exists());
     }
 }

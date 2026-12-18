@@ -32,9 +32,9 @@ ASE 12 不支持 `LIMIT`、`OFFSET` 或 `ROW_NUMBER` 分页，表数据浏览靠
 
 ## 本机 `dsedit` 工具
 
-除了在 DBX 里直连数据库，Windows 桌面版还在顶部工具栏的“更多工具”菜单里加了一个 `dsedit` 工具，用来改本机 Sybase Open Client 的 `C:\sybase\client\ini\sql.ini`。它和 DBX 自身保存的连接完全解耦。
+除了在 DBX 里直连数据库，Windows 桌面版还在顶部工具栏的“更多工具”菜单里加了一个 `dsedit` 工具，用来同步修改本机 Sybase Open Client 的 `C:\sybase\ini\sql.ini` 与 `C:\sybase\client\ini\sql.ini`。它和 DBX 自身保存的连接完全解耦。
 
-读写只认 `[pos_server]` 节和 `TCP` 协议，严格区分大小写，也不忽略前后空格。读取时优先解析 `master=TCP,<ip>,<port>`，找不到 `master=` 才回退看 `query=`；文件、节或有效条目缺失时，界面默认显示空 IP 和端口 `5000`。保存时会同时写入 `master=TCP,<ip>,<port>` 和 `query=TCP,<ip>,<port>`，目录、文件或节不存在就直接创建；对已有文件按原始字节保留无关节、其他键、GBK/ANSI 注释和原换行符，只替换并去重当前节里的 `master=` 和 `query=`。
+读写只认 `[pos_server]` 节和 `TCP` 协议，严格区分大小写，也不忽略前后空格。读取时优先读 `C:\sybase\ini\sql.ini`，未解析到有效主机时再回退读 `C:\sybase\client\ini\sql.ini`；节内优先解析 `master=TCP,<ip>,<port>`，找不到 `master=` 才回退看 `query=`；文件、节或有效条目缺失时，界面默认显示空 IP 和端口 `5000`。保存时会同时更新两个 `sql.ini` 文件，写入 `master=TCP,<ip>,<port>` 和 `query=TCP,<ip>,<port>`，目录、文件或节不存在就直接创建；对已有文件按原始字节保留无关节、其他键、GBK/ANSI 注释和原换行符，只替换并去重当前节里的 `master=` 和 `query=`，并规范化各节首尾及文件末尾恰好保留一行空白行。
 
 IP 必填，不能含逗号或空白。端口必须是 `1` 到 `65535` 的整数，清空端口会直接报错，不会暗自回退成 `5000`。目录没有写权限时，工具不做 UAC 提权，而是把错误提示直接显示在弹窗里。该入口只在 Windows 桌面端出现，Web 端和非 Windows 系统隐藏。
 
