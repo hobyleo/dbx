@@ -3,7 +3,8 @@
 param(
     [string]$JdkHome = $env:JAVA_HOME,
     [string]$OutputDirectory,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$SkipJre
 )
 
 Set-StrictMode -Version Latest
@@ -107,21 +108,24 @@ foreach ($artifact in $runtimeLock.artifacts) {
     Copy-Item -LiteralPath (Join-Path $cacheRoot $artifact.file) -Destination $destination
 }
 
-# Keep every module from this JDK, including cp936, TLS, naming and dynamic JDBC
-# dependencies. The image includes Java legal notices, but no external JDK path.
-Write-Host 'Creating a self-contained Java runtime...'
-Invoke-Checked (Join-Path $jdkRoot 'bin/jlink.exe') @(
-    '--module-path', (Join-Path $jdkRoot 'jmods'), '--add-modules', 'ALL-MODULE-PATH',
-    '--strip-debug', '--no-header-files', '--no-man-pages', '--compress=zip-6',
-    '--output', (Join-Path $outputRoot 'jre')
-)
-Copy-Item -LiteralPath (Join-Path $jdkRoot 'NOTICE') -Destination (Join-Path $outputRoot 'notices/Temurin-NOTICE')
+if (-not $SkipJre) {
+    # Keep every module from this JDK, including cp936, TLS, naming and dynamic JDBC
+    # dependencies. The image includes Java legal notices, but no external JDK path.
+    Write-Host 'Creating a self-contained Java runtime...'
+    Invoke-Checked (Join-Path $jdkRoot 'bin/jlink.exe') @(
+        '--module-path', (Join-Path $jdkRoot 'jmods'), '--add-modules', 'ALL-MODULE-PATH',
+        '--strip-debug', '--no-header-files', '--no-man-pages', '--compress=zip-6',
+        '--output', (Join-Path $outputRoot 'jre')
+    )
+    Copy-Item -LiteralPath (Join-Path $jdkRoot 'NOTICE') -Destination (Join-Path $outputRoot 'notices/Temurin-NOTICE')
+}
 
-# Run with the generated runtime and explicit classpath; no system Java, user
-# plugin installation, database connection or credentials participate.
+# Run with the generated runtime (or pinned JDK when -SkipJre is set) and explicit
+# classpath; no system Java, user plugin installation, database connection or credentials participate.
 $probeRoot = Join-Path $cacheRoot ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $probeRoot | Out-Null
-$probeSource = @'
+try {
+    $probeSource = @'
 import java.nio.charset.Charset;
 import java.sql.Driver;
 import java.util.Arrays;
@@ -136,15 +140,19 @@ public class RuntimeProbe {
         Class<?> plugin = Class.forName("app.dbx.jdbc.DbxJdbcPlugin");
         if (Arrays.stream(plugin.getDeclaredMethods()).noneMatch(m -> m.getName().equals("applySybaseRowLimit")))
             throw new Exception("Missing Sybase pagination fix");
-        System.out.println("PASS: bundled Java, cp936, jTDS URL and custom JDBC pagination method");
+        System.out.println("PASS: Java 21, cp936, jTDS URL and custom JDBC pagination method");
     }
 }
 '@
-$sourcePath = Join-Path $probeRoot 'RuntimeProbe.java'
-[IO.File]::WriteAllText($sourcePath, $probeSource)
-Invoke-Checked (Join-Path $jdkRoot 'bin/javac.exe') @('-d', $probeRoot, $sourcePath)
-$classpath = @($probeRoot, (Join-Path $outputRoot 'drivers/jtds-1.3.1.jar'), (Join-Path $pluginStage 'lib/dbx-jdbc-plugin.jar')) -join ';'
-Invoke-Checked (Join-Path $outputRoot 'jre/bin/java.exe') @('-cp', $classpath, 'RuntimeProbe')
+    $sourcePath = Join-Path $probeRoot 'RuntimeProbe.java'
+    [IO.File]::WriteAllText($sourcePath, $probeSource)
+    Invoke-Checked (Join-Path $jdkRoot 'bin/javac.exe') @('-d', $probeRoot, $sourcePath)
+    $classpath = @($probeRoot, (Join-Path $outputRoot 'drivers/jtds-1.3.1.jar'), (Join-Path $pluginStage 'lib/dbx-jdbc-plugin.jar')) -join ';'
+    $probeJava = if ($SkipJre) { Join-Path $jdkRoot 'bin/java.exe' } else { Join-Path $outputRoot 'jre/bin/java.exe' }
+    Invoke-Checked $probeJava @('-cp', $classpath, 'RuntimeProbe')
+} finally {
+    Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $outputRoot 'jdbc'), (Join-Path $outputRoot 'jdbc-plugin.zip'))
@@ -168,15 +176,21 @@ $inventory = @(Get-ChildItem -LiteralPath $outputRoot -File -Recurse | Sort-Obje
         sha256 = Get-FileDigest $_.FullName
     }
 })
+$smokeCheck = if ($SkipJre) {
+    'passed: pinned JDK version, cp936 roundtrip, jTDS URL, Sybase row-limit method (JRE skipped)'
+} else {
+    'passed: Java version, cp936 roundtrip, jTDS URL, Sybase row-limit method'
+}
 Write-JsonFile ([ordered]@{
     formatVersion = 1
     platform = $runtimeLock.platform
     sourceCommit = "$commit"
     lockSha256 = Get-FileDigest $lockPath
     java = $runtimeLock.java
+    jreIncluded = (-not $SkipJre)
     jdbcPluginVersion = $pluginManifest.version
     jdbcSourceFiles = $sourceInventory
-    smokeCheck = 'passed: Java version, cp936 roundtrip, jTDS URL, Sybase row-limit method'
+    smokeCheck = $smokeCheck
     files = $inventory
 }) (Join-Path $outputRoot 'runtime-manifest.json')
 Write-Host "Prepared runtime payload: $outputRoot"

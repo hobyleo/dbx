@@ -1,6 +1,6 @@
 # DBX 定制版交接手册
 
-这份手册面向接手 `D:\code\dbx` 定制分支 `dev` 的人，按 2026-12-04 的代码和 Git 记录整理。读完它，你应该能弄清三件事，这个分支相对上游改了什么、平时怎么开发与验收、哪些地方还没在真实环境走通。
+这份手册面向接手 `C:\Users\Administrator\code\dbx` 定制分支 `dev` 的人，按最新代码和 Git 记录整理。读完它，你应该能弄清三件事，这个分支相对上游改了什么、平时怎么开发与验收、哪些地方还没在真实环境走通。
 
 ## 当前状态与基线
 
@@ -72,7 +72,7 @@ IP 必填且不能有逗号和空白，端口必填且必须在 `1` 到 `65535` 
 
 定制安装包走精简方案，只内置定制 JDBC 插件、jTDS 1.3.1 和对应许可文件，不打包 Java 运行时，也不打包离线 WebView2 安装器。应用启动建立插件会话前，[bundled_jdbc.rs](src-tauri/src/bundled_jdbc.rs) 会根据 `custom-jdbc/runtime.json` 里的 SHA-256 把 `jdbc-offline.zip` 导入到目标机器的驱动目录，文件一致就跳过，缺失或损坏就重新恢复，并把 Maven 清单里的路径改写成目标机本地路径。
 
-为了让重复打包少走冤枉路，脚本做了几处缓存保护。资源固定输出到 `target/custom-runtime/windows-minimal-resources/`，ZIP 条目按固定顺序和时间戳写入，内容没变就不重写；前端通过 [build-desktop-preserve.mjs](scripts/build-desktop-preserve.mjs) 先编到临时目录再同步到 `dist/`，未变化的文件保住时间戳，防止 Rust 重嵌静态资源导致整包重编；打包脚本统一 Visual Studio x64 环境变量，减少 `openssl-sys` 失效。完整的两阶段打包机制和校验方式看 [Windows 定制运行时与精简安装包说明](docs/windows-custom-runtime.md)，日常发版直接照 [发布工作流](skills/dbx-release/SKILL.md) 走。
+为了兼顾重复打包速度和 C 盘 SSD 空间，发布流程做了几处缓存保护与瘦身。准备阶段精简包默认加 `-SkipJre` 跳过未使用的 `jlink` JRE 构建；资源固定输出到 `target/custom-runtime/windows-minimal-resources/`，ZIP 条目按固定顺序和时间戳写入，内容没变就不重写；前端通过 [build-desktop-preserve.mjs](scripts/build-desktop-preserve.mjs) 先编到临时目录再同步到 `dist/`，未变化的文件保住时间戳，防止 Rust 重嵌静态资源导致整包重编；打包时通过 `vs-env.sh` 统一 Visual Studio x64 环境变量、以 `CARGO_PROFILE_RELEASE_LTO=off` 与 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` 减少 `.rlib` 体积并加速编译，并在构建成功后用 `cargo sweep` 清理旧哈希残留。完整的两阶段打包机制和校验方式看 [Windows 定制运行时与精简安装包说明](docs/windows-custom-runtime.md)，日常发版直接照 [发布工作流](skills/dbx-release/SKILL.md) 走。
 
 ## 开发环境与常用命令
 
@@ -80,11 +80,10 @@ IP 必填且不能有逗号和空白，端口必填且必须在 `1` 到 `65535` 
 
 目录分工上，前端代码在 `apps/desktop/src/`，Tauri 桌面壳在 `src-tauri/`，公共数据库逻辑在 `crates/dbx-core/`，Web 后端在 `crates/dbx-web/`，我们改动的 JDBC 插件在 `plugins/jdbc/`（注意别和 `agents/` 下其他数据库代理搞混），定制打包脚本都在 `scripts/`。
 
-在 Windows 上启动桌面调试版有个绕不开的坑。工作区默认 debug 配置下，`dbx-core` 编出来的 `.rlib` 会涨到 4 GB 以上，直接撞上 Windows COFF 归档上限导致 `rust-lld` 链接失败。启动前先加载本地开发环境，再把 dev 调试信息降到行号表就能正常编过并复用外部依赖缓存。
+在 Windows 上启动桌面调试版有个曾踩过的坑。早期完整 debug 配置下，`dbx-core` 编出来的 `.rlib` 会涨到 4 GB 以上，直接撞上 Windows COFF 归档上限导致 `rust-lld` 链接失败。目前根目录 [Cargo.toml](Cargo.toml) 的 `[profile.dev]` 已默认设为 `debug = "line-tables-only"`，启动前加载本地开发环境即可正常编过并复用外部依赖缓存。
 
 ```powershell
 . .\.dbx-dev\Enter-Dev.ps1
-$env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'
 pnpm dev:tauri
 ```
 

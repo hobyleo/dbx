@@ -37,13 +37,13 @@ git merge --no-ff --no-commit origin/main
 | `plugins/jdbc/build.gradle` | `version = '...'` |
 | `plugins/jdbc/manifest.json` | `"version"` |
 | `scripts/windows-runtime.lock.json` | `jdbcPluginVersion` |
-| `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` | 应用版本号 |
+| `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`Cargo.lock` | 应用版本号（`Cargo.lock` 里 `name = "dbx"` 需同步，避免阶段 4 构建改脏工作区） |
 
 只要 `scripts/windows-runtime.lock.json` 和 `plugins/jdbc/manifest.json` 的插件版本对不上，后续 `prepare-windows-runtime.ps1` 会直接拒绝准备。说明文档本身不再写死插件版本号，省得每次发版多改一处。
 
 ## 逐项核对定制点
 
-不要相信“Git 没报冲突就等于没事”。用下面这组 `git grep` 命令逐项核对，前七组命令任何一条查出来为空都说明定制被覆盖了；界面精简那两组命令则应该查不出结果。
+不要相信“Git 没报冲突就等于没事”。用下面这组命令逐项核对，前八组检查任何一条为空（或策略开关不是 `false`）都说明定制被覆盖了；界面精简那两组命令则应该查不出结果。
 
 ```powershell
 # Sybase JDBC 插件适配（行限制、jTDS URL、切 catalog）
@@ -54,10 +54,14 @@ git grep -n "setCatalog" -- plugins/jdbc/src/main/java/app/dbx/jdbc/DbxJdbcPlugi
 # Sybase 结构化表单接线
 git grep -n "sybase" -- apps/desktop/src/components/connection/ConnectionDialog.vue
 
+# 内置 JDBC 运行时接线（install_if_needed / ensure_bundled_jdbc_runtime）
+git grep -n "bundled_jdbc" -- src-tauri/src/lib.rs
+
 # 连接树缓存清理（保存与恢复两条路径都要在）
 git grep -n "stripTreeNodeExpansionState" -- apps/desktop/src/stores/connectionStore.ts
 
-# 官方更新保护与工具栏设置隐藏
+# 官方更新保护（确认 app 与 jdbc 均为 false）与工具栏设置隐藏
+Get-Content apps/desktop/src/lib/updates/officialUpdatePolicy.ts
 git grep -n "OFFICIAL_UPDATE_POLICY" -- apps/desktop/src
 git grep -n "officialAppUpdateOnly" -- apps/desktop/src/lib/settings/settingsSearch.ts
 
@@ -73,7 +77,7 @@ git grep -in "github" -- apps/desktop/src/components/layout/AppToolbar.vue
 git grep -in -E "ChangelogPanel|discord|wechat|feishu" -- apps/desktop/src/components/editor/EditorSettingsDialog.vue
 ```
 
-定制点全部健在以后，再顺手确认上游这批新功能没有在解冲突时被误删，比如 `AppToolbar` 里的 S3 同步入口、`ConnectionDialog` 里的水印设置和 `connectionStore` 里的延迟加载子表逻辑。
+定制点全部健在以后，再对照本次合并产生过冲突的文件及 `git diff --stat dev...origin/main` 抽查上游新增改动，确认没有在解冲突时把上游新能力误删。
 
 ## 提交合并结果 M1
 

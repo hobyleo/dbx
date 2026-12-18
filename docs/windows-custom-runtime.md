@@ -4,7 +4,7 @@
 
 ## 为什么做精简安装包
 
-精简版安装包只内置定制 JDBC 插件、jTDS 1.3.1 驱动和对应的开源许可，不打包 Java 运行时，也不打包离线 WebView2 安装器，安装包体积可以压在 46 MB 左右。相对地，如果目标机器既没有兼容的 Java 21 也没有 WebView2，首次使用时仍需要联网下载缺失的运行时。
+精简版安装包只内置定制 JDBC 插件、jTDS 1.3.1 驱动和对应的开源许可，不打包 Java 运行时，也不打包离线 WebView2 安装器，安装包体积在默认 LTO 下约 46 MB（本地发布流通过 `CARGO_PROFILE_RELEASE_LTO=off` 关闭 Fat LTO 加速构建时约 52~60 MB）。相对地，如果目标机器既没有兼容的 Java 21 也没有 WebView2，首次使用时仍需要联网下载缺失的运行时。
 
 应用启动建立插件会话前，桌面端会把安装目录旁边的 `custom-jdbc/jdbc-offline.zip` 导入到当前驱动目录，并用 `custom-jdbc/runtime.json` 核对 SHA-256。已有文件校验一致就不重复覆盖，缺失或损坏会自动恢复；jTDS 的 Maven 清单会在导入时改写成目标机本地路径，打包产物里不带开发机路径、已保存连接或凭据。
 
@@ -18,6 +18,8 @@
 .\scripts\prepare-windows-runtime.ps1 -JdkHome 'C:\tools\temurin-21'
 .\scripts\prepare-windows-runtime.ps1 -VerifyOnly
 ```
+
+如果只构建精简安装包（不打包离线 JRE），可以加 `-SkipJre` 跳过 `jlink` 生成 `jre/` 目录与 `Temurin-NOTICE`，本地探针改为直接用锁定的 JDK 21 执行，清单里的 `jreIncluded` 会记录为 `false`，其余校验保持不变。
 
 首次运行需要联网拉取 Gradle 依赖和锁文件里登记的组件，下载缓存留在 `target/custom-runtime-cache/`，下次复用。所有下载件都必须匹配锁文件里的 SHA-256，脚本不会全局安装 Java，也不会改写注册表。
 

@@ -25,7 +25,7 @@ allowed-tools: Read, Write, Edit, Bash, PowerShell, Grep, Glob
 
 ### 阶段 1 合并上游（完整发布）
 
-按 [上游合并手册](references/merge.md) 同步 `origin/main` 并合并到 `dev`，联动核对 JDBC 插件版本、应用版本和锁文件，再逐条检查全部定制点有没有被上游覆盖，包括 Sybase 适配与表单、官方更新保护（含工具栏设置隐藏）、连接树缓存清理、界面精简以及 Windows `dsedit` 工具。确认无误后打本地合并提交 `M1`，此时先不推送，也不改 `handoff.md`。
+按 [上游合并手册](references/merge.md) 同步 `origin/main` 并合并到 `dev`，联动核对 JDBC 插件版本、应用版本和锁文件（含 `Cargo.lock`），再逐条检查全部定制点有没有被上游覆盖，包括 Sybase 适配与表单、内置 `bundled_jdbc` 接线、官方更新保护（含工具栏设置隐藏）、连接树缓存清理、界面精简以及 Windows `dsedit` 工具。确认无误后打本地合并提交 `M1`，此时先不推送，也不改 `handoff.md`。
 
 ### 阶段 2 打包前门禁
 
@@ -33,7 +33,7 @@ allowed-tools: Read, Write, Edit, Bash, PowerShell, Grep, Glob
 
 ### 阶段 3 准备运行时与精简配置
 
-按 [发布构建与门禁手册](references/build.md) 准备 `target/custom-runtime/runtime-<短SHA>` 并跑通 `-VerifyOnly`，再执行不含 `-Build` 的 `build-windows-minimal.ps1` 生成精简配置与资源。准备目录必须尚不存在；如果是只出包路线，而且 `runtime-<HEAD短SHA>` 已存在且其 `runtime-manifest.json` 里的 `sourceCommit` 等于当前 `HEAD`，跑一次 `-VerifyOnly` 通过后可以直接复用。
+按 [发布构建与门禁手册](references/build.md) 准备 `target/custom-runtime/runtime-<短SHA>`（精简包模式传 `-SkipJre` 跳过无用的 `jlink` JRE 构建）并跑通 `-VerifyOnly`，再执行不含 `-Build` 的 `build-windows-minimal.ps1` 生成精简配置与资源。准备目录必须尚不存在；如果是只出包路线，而且 `runtime-<HEAD短SHA>` 已存在且其 `runtime-manifest.json` 里的 `sourceCommit` 等于当前 `HEAD`，跑一次 `-VerifyOnly` 通过后可以直接复用。
 
 ### 阶段 4 构建安装包
 
@@ -47,7 +47,7 @@ allowed-tools: Read, Write, Edit, Bash, PowerShell, Grep, Glob
 
 ### 阶段 6 更新交接文档并提交
 
-把本次发布的新事实补进 `handoff.md`，包括最新功能或合并提交 `M1`、上游基线、应用与插件版本、安装包路径与大小、SHA-256、验证结果、测试套件按策略跳过说明以及运行时 `sourceCommit`。接着按英文 conventional commits 规范提交文档改动 `M2`，例如下面这条命令。
+先跑一次 `git status --porcelain`，确认工作区没有构建过程意外留下的脏文件（如 `Cargo.lock` 改动或 `sweep.timestamp`）；若有，先排查处理干净再继续。接着把本次发布的新事实补进 `handoff.md`，包括最新功能或合并提交 `M1`、上游基线、应用与插件版本、安装包路径与大小、SHA-256、验证结果、测试套件按策略跳过说明以及运行时 `sourceCommit`。最后按英文 conventional commits 规范提交文档改动 `M2`，例如下面这条命令。
 
 ```powershell
 git add handoff.md
@@ -66,9 +66,9 @@ git push origin dev
 
 第二条命令输出的左侧数字必须为 `0`。只要远端多出了新提交就停下汇报，绝不 force push。
 
-### 阶段 8 清理临时产物
+### 阶段 8 清理临时产物与缓存维护
 
-照 [发布构建与门禁手册](references/build.md) 末尾的清理清单删掉构建日志、`package-check-*`、过期 `runtime-*` 和临时目录，保留安装包、当前 `runtime-<短SHA>`、`windows-minimal-resources/`、`custom-runtime-cache/` 和 `target/release`。如果要删 `target/debug`，先报占用空间，等用户确认再动。
+照 [发布构建与门禁手册](references/build.md) 末尾的清理清单删掉构建日志、残留 `sweep.timestamp`、`package-check-*`、过期 `runtime-*` 和临时目录，保留最新安装包（旧版可归档到 D 盘）、当前 `runtime-<短SHA>`、`windows-minimal-resources/`、`custom-runtime-cache/` 和 `target/release`，并按需对 `target/release` 执行一次 WOF 离线压缩及清理 `.cargo/registry/cache`（保留 `src/`）。如果要删 `target/debug`，先报占用空间，等用户确认再动。
 
 ## 失败处理与硬规矩
 
