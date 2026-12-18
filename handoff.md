@@ -7,12 +7,12 @@
 | 项目 | 当前值 |
 | --- | --- |
 | 工作分支 | `dev` |
-| 最新提交 | `c28e5ed04`（合并上游 `0.6.76` 到 `0.6.77`，本次文档更新前） |
-| 最近一次安装包构建来源 | `c28e5ed04`（运行时 `sourceCommit` 为 `c28e5ed04313717ce8964f6e976b1cfbfd4cb140`） |
-| 上游对比基线 | `origin/main`，提交 `2561a92eb`（2026-12-04 已同步，本地 `main` 已快进） |
+| 最新提交 | `a66a3e0fd`（合并上游 `0.6.77` 到 `0.6.83`，本次文档更新前） |
+| 最近一次安装包构建来源 | `a66a3e0fd`（运行时 `sourceCommit` 为 `a66a3e0fdd36c37088e9b8dc3f6205f1298b2a48`） |
+| 上游对比基线 | `origin/main`，提交 `66b089cb0`（2026-12-18 已同步，本地 `main` 已快进） |
 | 远程仓库 | `origin` 指向 `https://github.com/hobyleo/dbx.git` |
-| 应用与组件版本 | DBX `0.6.77`、定制 JDBC 插件 `0.1.58`、jTDS `1.3.1`、锁定的 JDK `21.0.13+9-LTS` |
-| 定制差异规模 | 相对 `origin/main` 改动 77 个文件，新增 3326 行，删除 331 行（不含本次文档更新） |
+| 应用与组件版本 | DBX `0.6.83`、定制 JDBC 插件 `0.1.58`、jTDS `1.3.1`、锁定的 JDK `21.0.13+9-LTS` |
+| 定制差异规模 | 相对 `origin/main` 改动 68 个文件，新增 3217 行，删除 326 行（不含本次文档更新） |
 
 说明一下口径。文中写到“已实现”，只代表代码里有对应逻辑，不代表所有真实环境都验收过。随上游合进来的能力也不算在本分支的定制清单里。
 
@@ -56,7 +56,7 @@ jTDS 同时支持 SQL Server 和 Sybase，代码里专门把两者拆开，避�
 
 ### 连接树缓存转圈修复
 
-之前碰到过一个烦人的现象，连接树节点缓存把 `isLoading: true` 也存了下来，下次打开表已经列出来了，旁边的加载转圈却停不下来。我们在 [connectionStore.ts](apps/desktop/src/stores/connectionStore.ts) 的 `stripTreeNodeExpansionState` 里，生成缓存副本时递归把 `isExpanded` 和 `isLoading` 清掉，不动当前活动树上正在请求的真实状态。回归测试在 [connectionStore.metadataLoading.spec.ts](apps/desktop/src/stores/__tests__/connectionStore.metadataLoading.spec.ts)。
+之前碰到过一个烦人的现象，连接树节点缓存把 `isLoading: true` 也存了下来，下次打开表已经列出来了，旁边的加载转圈却停不下来。我们在 [connectionStore.ts](apps/desktop/src/stores/connectionStore.ts) 的 `stripTreeNodeExpansionState` 里，生成缓存副本时递归把 `isExpanded` 和 `isLoading` 清掉，不动当前活动树上正在请求的真实状态（上游原 `connectionStore.metadataLoading.spec.ts` 已在 `0.6.83` 随上游测试套件精简移除）。
 
 ### Windows Sybase `dsedit` 工具
 
@@ -105,6 +105,9 @@ Web 端分别运行 `pnpm dev:web` 和 `pnpm dev:backend`。前端类型检查�
 | `cf2168e26` | 新增 Windows Sybase `dsedit` 工具，并在工具栏设置与搜索中隐藏 `checkUpdates` |
 | `04f911160` | 重写并精简定制交接文档与发布技能手册 |
 | `c28e5ed04` | 合并上游 `2561a92eb`（125 个提交），同步应用到 `0.6.77`、JDBC 插件与运行时锁到 `0.1.58` |
+| `4ada81953` | 运行时准备增加 `-SkipJre` 选项并优化构建缓存与瘦身流程 |
+| `e75cffa81` | `dsedit` 同步写入两处 Sybase `sql.ini` 并规范化空行 |
+| `a66a3e0fd` | 合并上游 `66b089cb0`（470 个提交），同步应用到 `0.6.83`（JDBC 插件维持 `0.1.58`） |
 
 每次同步上游时，如果 JDBC 插件版本变了，至少要联动核对 `plugins/jdbc/build.gradle`、`plugins/jdbc/manifest.json` 和 `scripts/windows-runtime.lock.json` 三处，文本合并没冲突不代表版本和行为没飘。
 
@@ -112,6 +115,7 @@ Web 端分别运行 `pnpm dev:web` 和 `pnpm dev:backend`。前端类型检查�
 
 ### 已经跑过的检查
 
+- **2026-12-18（`a66a3e0fd`，合并上游 `0.6.83` 并构建最小安装包）**。通过发版默认六项门禁，包括 `pnpm install --frozen-lockfile`、`sync-connection-types --check`（89 个连接类型，112 个配置档）、全量 `oxfmt --check`（3432 个文件）、`pnpm lint`（0 错误，46 警告，上限 61）、`build-desktop-preserve.test.mjs`（1/1）和 `pnpm typecheck`。`runtime-a66a3e0fd`（`-SkipJre`，12 个文件，JDBC 插件 `0.1.58`，`sourceCommit` 为 `a66a3e0fdd36c37088e9b8dc3f6205f1298b2a48`）通过 `-VerifyOnly`。打出的 `target/release/bundle/nsis/DBX_0.6.83_x64-setup.exe`（54,840,915 字节，SHA-256 `e114c583333b7f8b4326756d175c12782d7672beb0d0a26016f598da052d571b`）通过 `verify-windows-minimal.ps1` 全部 6 项解包检查。因上游合并引起依赖变化，构建触发了 `openssl-sys v0.9.117` 重编，总耗时 34 分 32 秒（Rust release 编译 33 分 15 秒）。测试套件按策略跳过（未重跑 Vitest、JDBC Gradle 测试和 Cargo 套件）。
 - **2026-12-04（`c28e5ed04`，合并上游 `0.6.77` 并构建最小安装包）**。通过发版默认六项门禁，包括 `pnpm install --frozen-lockfile`、`sync-connection-types --check`（89 个连接类型，111 个配置档）、全量 `oxfmt --check`（4339 个文件）、`pnpm lint`（0 错误，59 警告，上限 61）、`build-desktop-preserve.test.mjs`（1/1）和 `pnpm typecheck`。`runtime-c28e5ed04`（418 个文件，JDBC 插件 `0.1.58`，`sourceCommit` 为 `c28e5ed04313717ce8964f6e976b1cfbfd4cb140`）通过 `-VerifyOnly`。打出的 `target/release/bundle/nsis/DBX_0.6.77_x64-setup.exe`（46,470,452 字节，SHA-256 `6f6bb0ff8198403737f2af3f0aefee5ec5481c8ab5eb66afca72de18a46bcbc9`）通过 `verify-windows-minimal.ps1` 全部 6 项解包检查。因上游合并引起依赖变化，构建触发了 `openssl-sys` 重编，总耗时 39 分 00 秒（Rust release 编译 37 分 34 秒）。测试套件按策略跳过（未重跑 Vitest、JDBC Gradle 测试和 Cargo 套件）。
 - **2026-12-04（`cf2168e26`，`dsedit` 与工具栏更新项隐藏）**。跑过 `DseditDialog.spec.ts`、`AppToolbar.dseditEntry.spec.ts`、`settingsSearch.spec.ts`、`settingsTransfer.spec.ts` 等 6 个前端 spec，166 个用例全过；跑过 `sync-connection-types --check`、全量 `oxfmt --check`（4285 个文件）、`pnpm lint`（0 错误，60 警告，上游阈值 61）和 `vue-tsc --noEmit`；Rust 侧通过 `rustfmt --check`、`cargo check --tests` 和 `dsedit.rs` 8 个单元测试；本机用 `pnpm dev:tauri` 编译启动了桌面端。
 - **2026-12-01（`d43bccc30`，规范历史后重建安装包）**。通过发版默认门禁，打出的 `DBX_0.6.76_x64-setup.exe`（45,991,665 字节，SHA-256 `2b0b6d9afa5aa9f3eb77859d3d0091f8afac8039489120deb4a0e7907edaa2e4`）通过 `verify-windows-minimal.ps1` 全部 6 项解包检查。测试套件按策略跳过。
