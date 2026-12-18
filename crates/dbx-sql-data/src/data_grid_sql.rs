@@ -34,6 +34,7 @@ use crate::sql_dialect::{
     uses_single_row_insert_statements, uses_synthetic_row_id, uses_xugu_row_id, TablePaginationStrategy,
 };
 use crate::value_literals::{format_ch_array_sql_literal, format_pg_array_sql_literal};
+use crate::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
 
 const DBX_ROWID_COLUMN: &str = "__DBX_ROWID";
@@ -568,8 +569,8 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
     }
     if options.rows.iter().any(|row| {
         writable_indexes.iter().any(|(_, index, info)| {
-            is_oceanbase_blob_column(options.database_type, *info)
-                && row.get(*index).is_some_and(|value| !value.is_null() && oceanbase_blob_hex(value).is_none())
+            is_oracle_blob_column(options.database_type, *info)
+                && row.get(*index).is_some_and(|value| !value.is_null() && oracle_blob_hex(value).is_none())
         })
     }) {
         return Vec::new();
@@ -745,8 +746,8 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     }
     if options.rows.iter().any(|row| {
         insert_columns.iter().any(|(_, index, info)| {
-            is_oceanbase_blob_column(options.database_type, info.as_ref())
-                && row.get(*index).is_some_and(|value| !value.is_null() && oceanbase_blob_hex(value).is_none())
+            is_oracle_blob_column(options.database_type, info.as_ref())
+                && row.get(*index).is_some_and(|value| !value.is_null() && oracle_blob_hex(value).is_none())
         })
     }) {
         return None;
@@ -862,7 +863,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             .iter()
             .map(|values| {
                 let sql = format!("{insert_keyword} INTO {table} ({columns}){overriding} VALUES {values}");
-                if options.database_type == Some(DatabaseType::OceanbaseOracle) {
+                if is_oracle_family(options.database_type) {
                     data_grid_statement(options.database_type, sql)
                 } else {
                     format!("{sql};")
@@ -1114,7 +1115,8 @@ fn format_data_grid_context_filter_literal(
             return value.to_string();
         }
     }
-    format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote)
+    let literal = format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote);
+    clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
 }
 
 fn is_decimal_i64(value: &str) -> bool {
@@ -1236,7 +1238,13 @@ pub fn build_data_grid_column_value_filter_condition(
         return Some(format!("{column} IS NULL"));
     }
     let value = parse_typed_filter_value(text, options.database_type, options.column_info.as_ref());
-    Some(format!("{column} = {}", format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref())))
+    let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+    let literal = clickhouse_float_predicate_literal(
+        literal,
+        options.database_type,
+        options.column_info.as_ref().map(|column| column.data_type.as_str()),
+    );
+    Some(format!("{column} = {literal}"))
 }
 
 pub fn build_data_grid_column_values_filter_condition(
@@ -1256,6 +1264,11 @@ pub fn build_data_grid_column_values_filter_condition(
             continue;
         }
         let literal = format_grid_sql_literal(value, options.database_type, options.column_info.as_ref());
+        let literal = clickhouse_float_predicate_literal(
+            literal,
+            options.database_type,
+            options.column_info.as_ref().map(|column| column.data_type.as_str()),
+        );
         if seen_literals.insert(literal.clone()) {
             literals.push(literal);
         }
@@ -1344,7 +1357,12 @@ pub fn build_data_grid_column_distinct_values_sql(options: DataGridColumnDistinc
         TablePaginationStrategy::AgentMaxRows | TablePaginationStrategy::Unbounded => {
             format!("SELECT {select_list}{from_clause}")
         }
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        // This grid statement never offsets, so all three share the bare
+        // `LIMIT` rendering; `OFFSET`-first engines (Trino/PrestoDB, #16800)
+        // page past the first grid page through the paged builder instead.
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT {select_list}{from_clause} LIMIT {limit}")
         }
     }
@@ -1460,10 +1478,13 @@ fn data_grid_column_distinct_values_search_predicate(
         let column =
             column_filter_ref(options.database_type, &options.column_name, options.identifier_quote.as_deref());
         let value = parse_typed_filter_value(search, options.database_type, options.column_info.as_ref());
-        return Some(format!(
-            "{column} = {}",
-            format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref())
-        ));
+        let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+        let literal = clickhouse_float_predicate_literal(
+            literal,
+            options.database_type,
+            options.column_info.as_ref().map(|column| column.data_type.as_str()),
+        );
+        return Some(format!("{column} = {literal}"));
     }
     let column = column_like_filter_ref(
         options.database_type,
@@ -1482,7 +1503,7 @@ fn build_neo4j_data_grid_column_distinct_values_sql(options: &DataGridColumnDist
     let mut predicates = Vec::new();
     let predicate = crate::sql_dialect::normalize_where_input(options.where_input.as_deref());
     if !predicate.is_empty() {
-        predicates.push(predicate);
+        predicates.push(format!("({predicate})"));
     }
     if options.exclude_nulls {
         predicates.push(format!("{column} IS NOT NULL"));
@@ -1511,7 +1532,7 @@ fn allows_before_insert_trigger_populated_not_null(database_type: Option<Databas
 }
 
 fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if let Some(error) = validate_oceanbase_blob_save(options) {
+    if let Some(error) = validate_oracle_blob_save(options) {
         return Some(error);
     }
     if let Some(error) = validate_opaque_aggregate_state_write(options) {
@@ -2030,7 +2051,7 @@ fn build_data_grid_save_statements(
             column_info,
             options.identifier_quote.as_deref(),
         );
-        let guarded_lob = append_oceanbase_lob_save_guards(
+        let guarded_lob = append_oracle_lob_save_guards(
             options,
             &save_columns,
             row,
@@ -2081,7 +2102,7 @@ fn build_data_grid_save_statements(
             options.identifier_quote.as_deref(),
         );
         let guarded_lob =
-            append_oceanbase_lob_save_guards(options, &save_columns, row, 0..save_columns.len(), &mut predicate.sql);
+            append_oracle_lob_save_guards(options, &save_columns, row, 0..save_columns.len(), &mut predicate.sql);
         if guarded_lob {
             predicate.plain = None;
         }
@@ -2908,7 +2929,7 @@ pub(crate) fn format_grid_copy_insert_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
-    if is_oracle_temporal_literal_database(database_type) {
+    if is_oracle_family(database_type) {
         if let Some(text) = value.as_str() {
             if let Some(literal) =
                 format_oracle_temporal_literal(text, column_info.map(|column| column.data_type.as_str()))
@@ -2936,11 +2957,11 @@ fn format_grid_assignment_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
-    if is_oceanbase_blob_column(database_type, column_info) {
+    if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return "NULL".to_string();
         }
-        if let Some(hex) = oceanbase_blob_hex(value) {
+        if let Some(hex) = oracle_blob_hex(value) {
             return if hex.is_empty() { "EMPTY_BLOB()".to_string() } else { format!("TO_BLOB(HEXTORAW('{hex}'))") };
         }
         // Invalid input must fail in SQL rather than storing the display text as bytes.
@@ -3183,7 +3204,7 @@ pub fn format_grid_sql_literal_with_spatial(
             return format!("{spatial_type}::STGeomFromText('{escaped}', {srid})");
         }
     }
-    if is_oracle_temporal_literal_database(database_type) {
+    if is_oracle_family(database_type) {
         if let Some(literal) =
             format_oracle_temporal_literal(&text, column_info.map(|column| column.data_type.as_str()))
         {
@@ -3420,7 +3441,7 @@ enum OracleTemporalKind {
     TimestampWithTimeZone,
 }
 
-fn is_oracle_temporal_literal_database(database_type: Option<DatabaseType>) -> bool {
+fn is_oracle_family(database_type: Option<DatabaseType>) -> bool {
     matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
 }
 
@@ -3707,8 +3728,9 @@ fn is_postgres_binary_literal_column(
 
 fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    // The text protocol returns PostgreSQL's native \x prefix instead of DBX's 0x.
+    let hex = strip_postgres_bytea_hex_prefix(trimmed)?;
+    if is_postgres_bytea_hex_payload(hex) {
         Some(format!("decode('{hex}', 'hex')"))
     } else {
         None
@@ -3716,7 +3738,7 @@ fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
 }
 
 fn is_oracle_raw_literal_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    is_oracle_temporal_literal_database(database_type)
+    is_oracle_family(database_type)
         && column_info.map(|column| is_oracle_raw_column_type(&column.data_type)).unwrap_or(false)
 }
 
@@ -4227,7 +4249,7 @@ fn build_column_predicate_with_plain(
     if value.is_null() {
         return (format!("{ident} IS NULL"), None);
     }
-    if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
+    if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         return (predicate, None);
     }
     if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
@@ -4245,7 +4267,7 @@ fn build_column_predicate_with_plain(
             return (predicate, None);
         }
     }
-    let sql = format!("{ident} = {}", mysql_json_predicate_literal(literal.clone(), database_type, column_info));
+    let sql = format!("{ident} = {}", comparison_predicate_literal(literal.clone(), database_type, column_info));
     (sql, Some(MysqlPlainEquality { column: ident, literal }))
 }
 
@@ -4260,7 +4282,7 @@ fn build_save_column_predicate(
     let ident = predicate_ident(database_type, column, identifier_quote);
     if value.is_null() || empty_string_saves_as_null(value, column_info) {
         format!("{ident} IS NULL")
-    } else if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
+    } else if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         predicate
     } else if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
         format!(
@@ -4274,21 +4296,21 @@ fn build_save_column_predicate(
                 return predicate;
             }
         }
-        format!("{ident} = {}", mysql_json_predicate_literal(literal, database_type, column_info))
+        format!("{ident} = {}", comparison_predicate_literal(literal, database_type, column_info))
     }
 }
 
-fn oceanbase_lob_predicate(
+fn oracle_lob_predicate(
     database_type: Option<DatabaseType>,
     ident: &str,
     value: &Value,
     column_info: Option<&DataGridColumnInfo>,
 ) -> Option<String> {
-    if is_oceanbase_blob_column(database_type, column_info) {
+    if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return Some(format!("{ident} IS NULL"));
         }
-        let Some(hex) = oceanbase_blob_hex(value) else {
+        let Some(hex) = oracle_blob_hex(value) else {
             return Some("1 = 0".to_string());
         };
         if hex.len() > 4000 {
@@ -4343,7 +4365,7 @@ fn oceanbase_lob_predicate(
     Some(format!("({})", predicates.join(" AND ")))
 }
 
-fn append_oceanbase_lob_save_guards(
+fn append_oracle_lob_save_guards(
     options: &DataGridSaveStatementOptions,
     columns: &[Option<String>],
     row: &[Value],
@@ -4357,7 +4379,7 @@ fn append_oceanbase_lob_save_guards(
             continue;
         };
         let ident = predicate_ident(options.database_type, column, options.identifier_quote.as_deref());
-        if let Some(predicate) = oceanbase_lob_predicate(
+        if let Some(predicate) = oracle_lob_predicate(
             options.database_type,
             &ident,
             row.get(index).unwrap_or(&Value::Null),
@@ -4380,7 +4402,7 @@ fn data_grid_save_statement(
     bound: &mut Vec<dbx_types::types::BlobBoundStatement>,
 ) -> String {
     let preview = if guard_row_count {
-        oceanbase_guarded_lob_statement(sql.clone())
+        oracle_guarded_lob_statement(sql.clone())
     } else {
         data_grid_statement(database_type, sql.clone())
     };
@@ -4402,7 +4424,7 @@ fn data_grid_save_statement(
     preview
 }
 
-fn oceanbase_guarded_lob_statement(sql: String) -> String {
+fn oracle_guarded_lob_statement(sql: String) -> String {
     if let Some(statement) = oceanbase_blob_statement(&sql, true) {
         return statement;
     }
@@ -4427,6 +4449,15 @@ fn postgres_keyless_json_predicate(
     }
 }
 
+fn comparison_predicate_literal(
+    literal: String,
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+) -> String {
+    let literal = mysql_json_predicate_literal(literal, database_type, column_info);
+    clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
+}
+
 fn mysql_json_predicate_literal(
     literal: String,
     database_type: Option<DatabaseType>,
@@ -4441,8 +4472,67 @@ fn mysql_json_predicate_literal(
     }
 }
 
+fn unwrap_clickhouse_scalar_type(data_type: &str) -> &str {
+    let mut current = data_type.trim();
+    while let Some(open) = current.find('(') {
+        if !current.ends_with(')') {
+            break;
+        }
+        let wrapper = current[..open].trim();
+        let inner = current[open + 1..current.len() - 1].trim();
+        if wrapper.eq_ignore_ascii_case("nullable") || wrapper.eq_ignore_ascii_case("lowcardinality") {
+            current = inner;
+        } else if wrapper.eq_ignore_ascii_case("simpleaggregatefunction") {
+            let Some((_, value_type)) = inner.split_once(',') else {
+                break;
+            };
+            current = value_type.trim();
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn clickhouse_float_cast_function(
+    database_type: Option<DatabaseType>,
+    data_type: Option<&str>,
+) -> Option<&'static str> {
+    if database_type != Some(DatabaseType::ClickHouse) {
+        return None;
+    }
+    let scalar = unwrap_clickhouse_scalar_type(data_type?);
+    if scalar.eq_ignore_ascii_case("float32") {
+        Some("toFloat32")
+    } else if scalar.eq_ignore_ascii_case("bfloat16") {
+        Some("toBFloat16")
+    } else {
+        None
+    }
+}
+
+/// ClickHouse types decimal SQL literals (e.g. `0.000001`) as `Float64`, so
+/// comparing a `Float32`/`BFloat16` column directly promotes the column up to
+/// `Float64` and misses exact matches. Wrapping numeric predicate literals
+/// keeps comparisons in the column's native precision while preserving index
+/// pruning on the unwrapped column (#16744).
+pub(crate) fn clickhouse_float_predicate_literal(
+    literal: String,
+    database_type: Option<DatabaseType>,
+    data_type: Option<&str>,
+) -> String {
+    let Some(cast_fn) = clickhouse_float_cast_function(database_type, data_type) else {
+        return literal;
+    };
+    if !is_numeric_literal(&literal) {
+        return literal;
+    }
+    let operand = literal.strip_prefix('+').unwrap_or(&literal);
+    format!("{cast_fn}({operand})")
+}
+
 pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: String) -> String {
-    if database_type == Some(DatabaseType::OceanbaseOracle) {
+    if is_oracle_family(database_type) {
         if let Some(statement) = oceanbase_blob_statement(&sql, false) {
             return statement;
         }
@@ -4454,12 +4544,12 @@ pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: Stri
     }
 }
 
-fn is_oceanbase_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    database_type == Some(DatabaseType::OceanbaseOracle)
+fn is_oracle_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
+    is_oracle_family(database_type)
         && column_info.is_some_and(|column| column.data_type.trim().eq_ignore_ascii_case("BLOB"))
 }
 
-fn oceanbase_blob_hex(value: &Value) -> Option<&str> {
+fn oracle_blob_hex(value: &Value) -> Option<&str> {
     let hex = value.as_str()?.strip_prefix("0x")?;
     (hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hex)
 }
@@ -4470,7 +4560,7 @@ pub fn format_oracle_lob_export_literal(
     database_type: Option<DatabaseType>,
     data_type: Option<&str>,
 ) -> Result<Option<String>, String> {
-    if !is_oracle_temporal_literal_database(database_type) {
+    if !is_oracle_family(database_type) {
         return Ok(None);
     }
     let Some(data_type) = data_type else { return Ok(None) };
@@ -4481,7 +4571,7 @@ pub fn format_oracle_lob_export_literal(
     if !blob && value.as_str() == Some("") {
         return Ok(Some("EMPTY_CLOB()".to_string()));
     }
-    if blob && !value.is_null() && oceanbase_blob_hex(value).is_none() {
+    if blob && !value.is_null() && oracle_blob_hex(value).is_none() {
         return Err(
             "OceanBase BLOB export requires NULL or 0x followed by complete hexadecimal byte pairs.".to_string()
         );
@@ -4498,18 +4588,18 @@ pub fn format_oracle_lob_export_literal(
     Ok(Some(format_grid_assignment_sql_literal(value, database_type, Some(&column), None)))
 }
 
-fn validate_oceanbase_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if options.database_type != Some(DatabaseType::OceanbaseOracle) {
+fn validate_oracle_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
+    if !is_oracle_family(options.database_type) {
         return None;
     }
     let columns = effective_columns(options);
     let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
     let valid = |index: usize, value: &Value| {
-        !is_oceanbase_blob_column(
+        !is_oracle_blob_column(
             options.database_type,
             columns.get(index).and_then(|column| column.as_deref()).and_then(|column| column_info_for(info, column)),
         ) || value.is_null()
-            || oceanbase_blob_hex(value).is_some()
+            || oracle_blob_hex(value).is_some()
     };
     for (row_index, changes) in &options.dirty_rows {
         for (index, value) in changes {
@@ -4519,13 +4609,13 @@ fn validate_oceanbase_blob_save(options: &DataGridSaveStatementOptions) -> Optio
                     .get(*row_index)
                     .is_some_and(|row| !valid(*index, row.get(*index).unwrap_or(&Value::Null)))
             {
-                return Some("OceanBase BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
+                return Some("BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
             }
         }
     }
     for row in options.deleted_rows.iter().filter_map(|index| options.rows.get(*index)).chain(options.new_rows.iter()) {
         if row.iter().enumerate().any(|(index, value)| !valid(index, value)) {
-            return Some("OceanBase BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
+            return Some("BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
         }
     }
     None
@@ -5263,7 +5353,12 @@ fn parse_typed_filter_value(
     if is_boolean_type(&data_type, database_type) && unquoted.eq_ignore_ascii_case("false") {
         return Value::Bool(false);
     }
-    if (is_numeric_type(&data_type) || data_type.is_empty()) && is_numeric_literal(&unquoted) {
+    if is_numeric_type(&data_type) && is_numeric_literal(&unquoted) {
+        // Keep the user's exact numeric spelling (e.g. `0.000001`) so `format_grid_sql_literal`
+        // emits it verbatim instead of reformatting or rounding through `f64`.
+        return Value::String(unquoted);
+    }
+    if data_type.is_empty() && is_numeric_literal(&unquoted) {
         if let Ok(number) = unquoted.parse::<serde_json::Number>() {
             return Value::Number(number);
         }
@@ -5316,7 +5411,7 @@ fn is_numeric_type(data_type: &str) -> bool {
 // which strongly typed engines reject (INT64 = STRING has no matching operator).
 // `interval` and similar names stay excluded because they are not `int`+digits.
 fn is_sized_numeric_token(token: &str) -> bool {
-    for prefix in ["int", "uint", "float"] {
+    for prefix in ["int", "uint", "float", "bfloat"] {
         if let Some(width) = token.strip_prefix(prefix) {
             if !width.is_empty() && width.bytes().all(|b| b.is_ascii_digit()) {
                 return true;
@@ -7992,34 +8087,40 @@ mod tests {
     }
 
     #[test]
-    fn oracle_copy_insert_statement_uses_one_statement_per_row() {
-        let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
-            database_type: Some(DatabaseType::Oracle),
-            identifier_quote: None,
-            table_meta: Some(DataGridTableMeta {
-                catalog: None,
-                database: None,
-                schema: Some("APP".to_string()),
-                table_name: "USERS".to_string(),
-                primary_keys: vec!["ID".to_string()],
-                columns: None,
-            }),
-            columns: vec!["ID".to_string(), "NAME".to_string()],
-            column_types: None,
-            source_columns: None,
-            rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Linus")]],
-            primary_key_mode: DataGridPrimaryKeyMode::Include,
-            include_computed_columns: false,
-            include_database_name: true,
-            insert_mode: DataGridCopyInsertMode::Merged,
-            spatial_columns: None,
-            spatial_values: None,
-        });
+    fn copy_insert_statement_uses_one_statement_per_row_for_limited_dialects() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::SapHana] {
+            let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                table_meta: Some(DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("APP".to_string()),
+                    table_name: "USERS".to_string(),
+                    primary_keys: vec!["ID".to_string()],
+                    columns: None,
+                }),
+                columns: vec!["ID".to_string(), "NAME".to_string()],
+                column_types: None,
+                source_columns: None,
+                rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Linus")]],
+                primary_key_mode: DataGridPrimaryKeyMode::Include,
+                include_computed_columns: false,
+                include_database_name: true,
+                insert_mode: DataGridCopyInsertMode::Merged,
+                spatial_columns: None,
+                spatial_values: None,
+            });
 
-        assert_eq!(
-            statement.as_deref(),
-            Some("INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\nINSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');")
-        );
+            assert_eq!(
+                statement.as_deref(),
+                Some(concat!(
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n",
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');"
+                )),
+                "{database_type:?}"
+            );
+        }
     }
 
     fn sqlserver_identity_copy_insert_options(
@@ -9517,8 +9618,35 @@ mod tests {
                 include_counts: true,
                 exclude_nulls: true,
             }),
-            "MATCH (n:`User`) WHERE n.active = true AND n.`status` IS NOT NULL RETURN n.`status` AS dbx_value, count(*) AS dbx_count ORDER BY dbx_count DESC, dbx_value LIMIT 10"
+            "MATCH (n:`User`) WHERE (n.active = true) AND n.`status` IS NOT NULL RETURN n.`status` AS dbx_value, count(*) AS dbx_count ORDER BY dbx_count DESC, dbx_value LIMIT 10"
         );
+    }
+
+    /// `normalize_where_input` hands back the bare predicate, so an `OR` typed by the
+    /// user must be grouped here before it is AND-joined with the search condition.
+    #[test]
+    fn neo4j_distinct_values_group_the_where_predicate_next_to_the_search() {
+        for where_input in ["(n.status = 1 OR n.kind = 2)", "n.status = 1 OR n.kind = 2"] {
+            assert_eq!(
+                build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+                    database_type: Some(DatabaseType::Neo4j),
+                    driver_profile: None,
+                    identifier_quote: None,
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "User".to_string(),
+                    column_name: "city".to_string(),
+                    column_info: Some(column("city", "string", true, None)),
+                    where_input: Some(where_input.to_string()),
+                    search_value: Some("Ber".to_string()),
+                    limit: Some(10),
+                    include_counts: false,
+                    exclude_nulls: false,
+                }),
+                "MATCH (n:`User`) WHERE (n.status = 1 OR n.kind = 2) AND toString(n.`city`) CONTAINS 'Ber' RETURN DISTINCT n.`city` AS dbx_value ORDER BY dbx_value LIMIT 10"
+            );
+        }
     }
 
     /// #14604: Teradata rejects `LIMIT`; the distinct-value statement caps with
@@ -10107,6 +10235,63 @@ mod tests {
             format_grid_sql_literal(&json!("2022-08-25T00:00:00Z"), Some(DatabaseType::Oracle), Some(&date)),
             "DATE '2022-08-25'"
         );
+    }
+
+    #[test]
+    fn oracle_blob_grid_saves_preserve_bytes_and_guard_original_values() {
+        let database_type = Some(DatabaseType::Oracle);
+        let blob = column("CONTENT", "BLOB", true, None);
+        let original = "0x00ff";
+        let new_value = "0x80ab";
+        let mut options = DataGridSaveStatementOptions {
+            database_type,
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".into()),
+                table_name: "FILES".into(),
+                primary_keys: vec!["ID".into()],
+                columns: Some(vec![column("ID", "NUMBER", false, None), blob]),
+            },
+            columns: vec!["ID".into(), "CONTENT".into()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!(original)]],
+            dirty_rows: vec![(0, vec![(1, json!(new_value))])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        };
+        let update = prepare_data_grid_save(options.clone());
+        assert_eq!(update.validation_error, None);
+        assert!(update.statements[0].contains("TO_BLOB(HEXTORAW('80ab'))"));
+        assert!(update.statements[0].contains("DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff')"));
+        assert!(update.statements[0].contains("SQL%ROWCOUNT <> 1"));
+        for invalid in ["0x123", "0xgg", "text"] {
+            options.dirty_rows[0].1[0].1 = json!(invalid);
+            assert!(prepare_data_grid_save(options.clone()).validation_error.is_some());
+        }
+        options.dirty_rows.clear();
+        options.new_rows = vec![vec![json!(2), json!("0x")]];
+        let insert = prepare_data_grid_save(options.clone());
+        assert!(insert.statements[0].contains("EMPTY_BLOB()"));
+        let large_value = json!(format!("0x{}", "ab".repeat(2001)));
+        options.new_rows[0][1] = large_value.clone();
+        let large = prepare_data_grid_save(options.clone());
+        assert!(large.bound_statements.is_empty());
+        assert_eq!(large.statements[0].matches("WRITEAPPEND(").count(), 3);
+        assert!(large.statements[0].contains("INSERT INTO"));
+
+        options.new_rows.clear();
+        options.rows[0][1] = large_value;
+        options.dirty_rows = vec![(0, vec![(1, json!("0x00"))])];
+        let replace = prepare_data_grid_save(options.clone());
+        assert_eq!(replace.validation_error, None);
+        assert!(replace.statements[0].contains("DBMS_LOB.COMPARE"));
+        assert!(replace.statements[0].contains("SQL%ROWCOUNT <> 1"));
+        options.table_meta.primary_keys.clear();
+        assert!(prepare_data_grid_save(options).validation_error.is_some());
     }
 
     #[test]
@@ -12892,6 +13077,12 @@ mod tests {
             "decode('', 'hex')"
         );
         assert_eq!(format_grid_sql_literal(&json!("0xabc"), Some(DatabaseType::Postgres), Some(&bytea)), "'0xabc'");
+        for value in [r"\xabc", r"\xzz", r"\x00..."] {
+            assert_eq!(
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&bytea)),
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&text))
+            );
+        }
         assert_eq!(format_grid_sql_literal(&json!("0x00ab"), Some(DatabaseType::Postgres), Some(&text)), "'0x00ab'");
     }
 
@@ -15448,5 +15639,375 @@ mod tests {
             spatial_values: None,
         })
         .is_empty());
+    }
+
+    /// Regression test for #16744: ClickHouse types bare decimal literals like
+    /// `0.000001` as `Float64`, which promotes a `Float32` (or `BFloat16`) column
+    /// up to `Float64` and misses exact matches. Numeric comparison literals must
+    /// be wrapped in `toFloat32(...)` / `toBFloat16(...)` across every filter mode.
+    #[test]
+    fn clickhouse_float32_and_bfloat16_context_filters_cast_numeric_literals() {
+        let build = |database_type: DatabaseType,
+                     data_type: &str,
+                     mode: DataGridContextFilterMode,
+                     value: Value,
+                     values: Vec<Value>,
+                     end_value: Option<Value>| {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                mode,
+                value,
+                values,
+                end_value,
+                column_info: Some(column("code", data_type, true, None)),
+            })
+        };
+
+        for data_type in [
+            "Float32",
+            "Nullable(Float32)",
+            "LowCardinality(Float32)",
+            "LowCardinality(Nullable(Float32))",
+            "SimpleAggregateFunction(anyLast, Float32)",
+            "SimpleAggregateFunction(max, Nullable(Float32))",
+        ] {
+            assert_eq!(
+                build(
+                    DatabaseType::ClickHouse,
+                    data_type,
+                    DataGridContextFilterMode::Equals,
+                    json!("0.000001"),
+                    vec![],
+                    None,
+                )
+                .as_deref(),
+                Some("`code` = toFloat32(0.000001)"),
+                "{data_type}"
+            );
+            assert_eq!(
+                build(
+                    DatabaseType::ClickHouse,
+                    data_type,
+                    DataGridContextFilterMode::Equals,
+                    json!(0.1),
+                    vec![],
+                    None,
+                )
+                .as_deref(),
+                Some("`code` = toFloat32(0.1)"),
+                "{data_type}"
+            );
+        }
+
+        let operator_cases = [
+            (DataGridContextFilterMode::NotEquals, json!("0.000001"), "`code` <> toFloat32(0.000001)"),
+            (DataGridContextFilterMode::LessThan, json!("-0.000001"), "`code` < toFloat32(-0.000001)"),
+            (DataGridContextFilterMode::LessThanOrEqual, json!("1e-6"), "`code` <= toFloat32(1e-6)"),
+            (DataGridContextFilterMode::GreaterThan, json!("+0.000001"), "`code` > toFloat32(0.000001)"),
+            (DataGridContextFilterMode::GreaterThanOrEqual, json!("0.000001"), "`code` >= toFloat32(0.000001)"),
+        ];
+        for (mode, value, expected) in operator_cases {
+            assert_eq!(
+                build(DatabaseType::ClickHouse, "Float32", mode, value, vec![], None).as_deref(),
+                Some(expected)
+            );
+        }
+
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Nullable(Float32)",
+                DataGridContextFilterMode::In,
+                Value::Null,
+                vec![json!("0.000001"), json!("0.2"), Value::Null],
+                None,
+            )
+            .as_deref(),
+            Some("(`code` IS NULL OR `code` IN (toFloat32(0.000001), toFloat32(0.2)))")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float32",
+                DataGridContextFilterMode::NotIn,
+                Value::Null,
+                vec![json!("0.000001"), json!("0.2")],
+                None,
+            )
+            .as_deref(),
+            Some("(`code` IS NOT NULL AND `code` NOT IN (toFloat32(0.000001), toFloat32(0.2)))")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float32",
+                DataGridContextFilterMode::Between,
+                json!("0.000001"),
+                vec![],
+                Some(json!("0.2")),
+            )
+            .as_deref(),
+            Some("`code` BETWEEN toFloat32(0.000001) AND toFloat32(0.2)")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float32",
+                DataGridContextFilterMode::NotBetween,
+                json!("0.000001"),
+                vec![],
+                Some(json!("0.2")),
+            )
+            .as_deref(),
+            Some("`code` NOT BETWEEN toFloat32(0.000001) AND toFloat32(0.2)")
+        );
+
+        // BFloat16 shares the same Float64 literal promotion trap in ClickHouse.
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Nullable(BFloat16)",
+                DataGridContextFilterMode::Equals,
+                json!("0.1"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = toBFloat16(0.1)")
+        );
+
+        // Non-numeric input and NULL must never be wrapped in toFloat32(...).
+        assert_eq!(
+            build(DatabaseType::ClickHouse, "Float32", DataGridContextFilterMode::Equals, json!("abc"), vec![], None,)
+                .as_deref(),
+            Some("`code` = 'abc'")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Nullable(Float32)",
+                DataGridContextFilterMode::Equals,
+                Value::Null,
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` IS NULL")
+        );
+
+        // Float64 and containers holding Float32 stay unwrapped, as do non-ClickHouse engines.
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float64",
+                DataGridContextFilterMode::Equals,
+                json!("0.000001"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = 0.000001")
+        );
+        // `Decimal32(6)` is not a sized numeric token, so its literal stays a quoted
+        // string constant: ClickHouse converts that exactly to the column scale instead
+        // of typing a bare literal as Float64.
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Decimal32(6)",
+                DataGridContextFilterMode::Equals,
+                json!("0.000001"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = '0.000001'")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Array(Float32)",
+                DataGridContextFilterMode::Equals,
+                json!([0.1, 0.2]),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = [0.1,0.2]")
+        );
+        for container in ["Map(String, Float32)", "Tuple(String, Float32)", "AggregateFunction(avg, Float32)"] {
+            assert_eq!(
+                build(
+                    DatabaseType::ClickHouse,
+                    container,
+                    DataGridContextFilterMode::Equals,
+                    json!(0.1),
+                    vec![],
+                    None,
+                )
+                .as_deref(),
+                Some("`code` = 0.1"),
+                "{container}"
+            );
+        }
+        assert_eq!(
+            build(
+                DatabaseType::Spanner,
+                "FLOAT32",
+                DataGridContextFilterMode::Equals,
+                json!("0.000001"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = 0.000001")
+        );
+    }
+
+    #[test]
+    fn clickhouse_float32_column_value_values_and_distinct_search_filters_cast_literals() {
+        // Typed column filter preserves exact decimal spelling instead of quoting or reformatting.
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Float32", false, None)),
+                raw_value: "0.000001".to_string(),
+            })
+            .as_deref(),
+            Some("`code` = toFloat32(0.000001)")
+        );
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Nullable(Float32)", true, None)),
+                raw_value: "'0.000001'".to_string(),
+            })
+            .as_deref(),
+            Some("`code` = toFloat32(0.000001)")
+        );
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "weight".to_string(),
+                column_info: Some(column("weight", "BFloat16", false, None)),
+                raw_value: "0.1".to_string(),
+            })
+            .as_deref(),
+            Some("`weight` = toBFloat16(0.1)")
+        );
+
+        assert_eq!(
+            build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Float32", false, None)),
+                values: vec![json!("0.000001")],
+            })
+            .as_deref(),
+            Some("`code` = toFloat32(0.000001)")
+        );
+        assert_eq!(
+            build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Nullable(Float32)", true, None)),
+                values: vec![json!("0.000001"), json!("0.2"), Value::Null],
+            })
+            .as_deref(),
+            Some("(`code` IS NULL OR `code` IN (toFloat32(0.000001), toFloat32(0.2)))")
+        );
+
+        let distinct_sql = build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            driver_profile: None,
+            identifier_quote: None,
+            catalog: None,
+            database: Some("analytics".to_string()),
+            schema: None,
+            table_name: "metrics".to_string(),
+            column_name: "code".to_string(),
+            column_info: Some(column("code", "Float32", false, None)),
+            where_input: None,
+            search_value: Some("0.000001".to_string()),
+            limit: Some(100),
+            include_counts: true,
+            exclude_nulls: false,
+        });
+        assert!(distinct_sql.contains("WHERE `code` = toFloat32(0.000001)"), "{distinct_sql}");
+    }
+
+    #[test]
+    fn clickhouse_float32_save_and_copy_update_cast_where_predicates_without_wrapping_assignments() {
+        let save = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("default".to_string()),
+                table_name: "metrics".to_string(),
+                primary_keys: vec![],
+                columns: Some(vec![
+                    column("id", "UInt64", false, None),
+                    column("code", "Float32", false, None),
+                    column("label", "String", true, None),
+                ]),
+            },
+            columns: vec!["id".to_string(), "code".to_string(), "label".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0.000001"), json!("before")]],
+            dirty_rows: vec![(0, vec![(1, json!("0.000002")), (2, json!("after"))])],
+            deleted_rows: vec![0],
+            new_rows: vec![vec![json!(2), json!("0.000003"), json!("inserted")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(save.validation_error, None);
+        assert_eq!(
+            save.statements,
+            vec![
+                "ALTER TABLE `metrics` UPDATE `code` = 0.000002, `label` = 'after' WHERE `id` = 1 AND `code` = toFloat32(0.000001) AND `label` = 'before';",
+                "ALTER TABLE `metrics` DELETE WHERE `id` = 1 AND `code` = toFloat32(0.000001) AND `label` = 'before';",
+                "INSERT INTO `metrics` (`id`, `code`, `label`) VALUES (2, 0.000003, 'inserted');",
+            ]
+        );
+        assert_eq!(save.keyless_guards.len(), 1);
+        assert_eq!(
+            save.keyless_guards[0].sql,
+            "SELECT COUNT(*) AS dbx_keyless_row_matches FROM `metrics` WHERE (`id` = 1 AND `code` = toFloat32(0.000001) AND `label` = 'before')"
+        );
+
+        let copy_updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            identifier_quote: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("default".to_string()),
+                table_name: "metrics".to_string(),
+                primary_keys: vec!["code".to_string()],
+                columns: Some(vec![column("code", "Float32", false, None), column("label", "String", true, None)]),
+            },
+            columns: vec!["code".to_string(), "label".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!("0.000001"), json!("after")]],
+            include_database_name: false,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(
+            copy_updates,
+            vec!["ALTER TABLE `metrics` UPDATE `label` = 'after' WHERE `code` = toFloat32(0.000001);"]
+        );
     }
 }

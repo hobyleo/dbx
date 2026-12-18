@@ -107,8 +107,12 @@ impl AgentRuntimeClient {
         startup: Option<&StartupCleanupGuard>,
     ) -> Result<Arc<Self>, String> {
         let ReadyAgentProcess { child, stdin, stdout, stderr_tail, startup_exit } = match deadline {
-            Some(deadline) => spawn_ready_agent_process_before(&launch, deadline, startup).await?,
-            None => spawn_ready_agent_process(&launch).await?,
+            Some(deadline) => spawn_ready_agent_process_before(&launch, deadline, startup)
+                .await
+                .map_err(|error| with_agent_startup_trust_hint(error, &launch))?,
+            None => spawn_ready_agent_process(&launch)
+                .await
+                .map_err(|error| with_agent_startup_trust_hint(error, &launch))?,
         };
 
         let runtime = Arc::new(Self {
@@ -1140,6 +1144,9 @@ fn fail_pending_requests(pending: &Arc<Mutex<HashMap<u64, PendingAgentResponse>>
 }
 
 pub const AGENT_PROTOCOL_VERSION: u32 = 2;
+/// Internal marker appended to startup failures that security software may cause.
+/// Desktop clients strip it and render a localized hint with the directory path.
+pub const AGENT_STARTUP_TRUST_DIR_MARKER: &str = "DBX_AGENT_STARTUP_TRUST_DIR:";
 const RPC_TIMEOUT_SECS: u64 = 30;
 const STARTUP_TIMEOUT_SECS: u64 = 15;
 const STDERR_TAIL_LINES: usize = 20;
@@ -2360,6 +2367,16 @@ impl AgentDriverClient {
                 .call_typed(method, params, timeout_duration, cancel_token)
                 .await
                 .map_err(|error| error.with_legacy_session_id(agent_session_id.as_deref()));
+        }
+        // A caller can drop a call before its response arrives (query cancellation). The
+        // response reader left with that call never comes back, so a request written now
+        // would be served while nothing reads its reply. Only an abandoned call leaves
+        // stdin open without a reader; kill() and shutdown() both close stdin first.
+        if self.stdin.is_some() && self.stdout.is_none() {
+            self.kill();
+            return Err(AgentCallError::Transport {
+                message: "Agent call was canceled before its response arrived".to_string(),
+            });
         }
         self.next_id += 1;
         let id = self.next_id;
@@ -4473,6 +4490,39 @@ fn format_agent_startup_error(base: &str, child: &mut Child, stderr_tail: &Arc<M
     format_agent_process_error(base, child_exit_status_after_short_wait(child), &stderr_tail_snapshot(stderr_tail))
 }
 
+/// Startup failures that can be caused by security software scanning, blocking,
+/// or quarantining the agent runtime/driver files while the process is launched.
+fn is_agent_startup_interference_error(error: &str) -> bool {
+    // Errors that already carry stderr have concrete JVM/driver diagnostics and keep their own hint.
+    if error.contains("recent stderr:") {
+        return false;
+    }
+    if error.contains("Agent startup timed out") || error.contains("Failed to spawn agent process") {
+        return true;
+    }
+    // A silent exit before the ready line has no JVM/driver diagnostics to show.
+    error.contains("Failed to read startup line from agent: end of stream")
+}
+
+/// Launch specs resolved from AgentManager keep their files under `<agents_dir>/drivers/<key>`.
+fn agent_store_dir_for_launch(launch: &AgentLaunchSpec) -> Option<PathBuf> {
+    let drivers_dir = launch.working_dir.as_deref()?.parent()?;
+    if drivers_dir.file_name()? != "drivers" {
+        return None;
+    }
+    drivers_dir.parent().map(Path::to_path_buf)
+}
+
+pub(crate) fn with_agent_startup_trust_hint(error: String, launch: &AgentLaunchSpec) -> String {
+    if error.contains(AGENT_STARTUP_TRUST_DIR_MARKER) || !is_agent_startup_interference_error(&error) {
+        return error;
+    }
+    let Some(agent_dir) = agent_store_dir_for_launch(launch) else {
+        return error;
+    };
+    format!("{error}\n{AGENT_STARTUP_TRUST_DIR_MARKER}{}", agent_dir.display())
+}
+
 impl AgentDriverClient {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_stub() -> Self {
@@ -4531,12 +4581,13 @@ mod tests {
         format_agent_startup_error, is_agent_rpc_response_error, is_retryable_agent_startup_error,
         is_unsupported_handshake_error, legacy_agent_call_error, mongo_collection_params, mongo_database_params,
         mongo_document_id_params, parse_agent_java_opts, read_agent_json_response, read_agent_line,
-        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties, AgentCallError,
-        AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext, AgentErrorStage, AgentHandshake,
-        AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome, AgentRuntimeClient,
-        AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams, AgentTableReadStartParams,
-        MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
-        AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties,
+        with_agent_startup_trust_hint, AgentCallError, AgentCapability, AgentDriverClient, AgentErrorCategory,
+        AgentErrorContext, AgentErrorStage, AgentHandshake, AgentKvMethod, AgentLaunchSpec, AgentMethod,
+        AgentOperationOutcome, AgentRuntimeClient, AgentSessionDisposition, AgentTableReadCloseParams,
+        AgentTableReadPageParams, AgentTableReadStartParams, MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE,
+        AGENT_PROTOCOL_VERSION, AGENT_STARTUP_TRUST_DIR_MARKER, AGENT_STDOUT_NOISE_SAMPLE_CHARS,
+        MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
     };
     use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
     use std::io::Cursor;
@@ -5445,6 +5496,51 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn startup_interference_errors_carry_the_agent_store_dir_for_trust_hints() {
+        let store = std::env::temp_dir().join("dbx-startup-trust-hint-test").join("agents");
+        let launch = AgentLaunchSpec::java_jar(
+            store.join("jre-21").join("bin").join("java"),
+            store.join("drivers").join("mongodb").join("agent.jar"),
+        );
+        let expected_marker = format!("{AGENT_STARTUP_TRUST_DIR_MARKER}{}", store.display());
+
+        let timeout = with_agent_startup_trust_hint("Agent startup timed out (15s)".to_string(), &launch);
+        assert!(timeout.starts_with("Agent startup timed out (15s)\n"));
+        assert!(timeout.ends_with(&expected_marker), "unexpected message: {timeout}");
+
+        let spawn_failure =
+            with_agent_startup_trust_hint("Failed to spawn agent process java: Access is denied".to_string(), &launch);
+        assert!(spawn_failure.ends_with(&expected_marker), "unexpected message: {spawn_failure}");
+
+        let silent_exit =
+            with_agent_startup_trust_hint("Failed to read startup line from agent: end of stream".to_string(), &launch);
+        assert!(silent_exit.ends_with(&expected_marker), "unexpected message: {silent_exit}");
+
+        // Adding the hint twice must stay idempotent.
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &launch), timeout);
+    }
+
+    #[test]
+    fn startup_trust_hint_skips_diagnosed_and_non_agent_store_launches() {
+        let store = std::env::temp_dir().join("dbx-startup-trust-hint-skipped").join("agents");
+        let launch = AgentLaunchSpec::java_jar(
+            store.join("jre-21").join("bin").join("java"),
+            store.join("drivers").join("mongodb").join("agent.jar"),
+        );
+        let diagnosed = "Agent requires Java 21, but DBX started it with an older Java runtime.";
+        assert_eq!(with_agent_startup_trust_hint(diagnosed.to_string(), &launch), diagnosed);
+
+        let with_stderr = "Agent startup timed out (15s). recent stderr:\njava.lang.OutOfMemoryError";
+        assert_eq!(with_agent_startup_trust_hint(with_stderr.to_string(), &launch), with_stderr);
+
+        let timeout = "Agent startup timed out (15s)".to_string();
+        let arbitrary = AgentLaunchSpec::new("python").with_working_dir(store.join("scripts"));
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &arbitrary), timeout);
+        let no_working_dir = AgentLaunchSpec::new("python");
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &no_working_dir), timeout);
+    }
+
+    #[test]
     fn startup_retry_only_accepts_premature_eof_without_java_version_failure() {
         assert!(is_retryable_agent_startup_error(
             "Failed to read startup line from agent: end of stream. agent process exited with exit code: 2"
@@ -6323,6 +6419,55 @@ for line in sys.stdin:
     #[tokio::test]
     async fn dedicated_transaction_query_cancel_timeout_ignores_json_logs() {
         dedicated_transaction_cancel_probe("json_log", true, true).await;
+    }
+
+    #[tokio::test]
+    async fn abandoned_call_fails_the_process_before_serving_another_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("abandoned-call-agent.py");
+        let started = dir.path().join("started");
+        let served = dir.path().join("served");
+        std::fs::write(
+            &script,
+            r#"import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['method']
+    with (root/'served').open('a', newline='\n') as log: log.write(method + '\n')
+    if method == 'slow':
+        (root/'started').write_text('slow')
+        continue
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'method': method}}),flush=True)
+"#,
+        )
+        .unwrap();
+        let mut client = AgentDriverClient::spawn(
+            AgentLaunchSpec::new(test_python())
+                .with_args([script.to_string_lossy().to_string(), dir.path().to_string_lossy().to_string()]),
+        )
+        .await
+        .unwrap();
+
+        // The caller drops a call (query cancellation) while the Agent still works on it.
+        let mut slow = Box::pin(client.call_typed::<serde_json::Value>("slow", serde_json::json!({})));
+        tokio::select! {
+            _ = &mut slow => panic!("the slow call must stay pending"),
+            received = tokio::time::timeout(Duration::from_secs(5), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }) => received.expect("the Agent never received the slow request"),
+        }
+        drop(slow);
+
+        let error = client.call_typed::<serde_json::Value>("ping", serde_json::json!({})).await.unwrap_err();
+
+        assert!(matches!(error, AgentCallError::Transport { .. }), "{error:?}");
+        assert!(client.stdin.is_none() && client.stdout.is_none(), "an abandoned Agent stayed reusable");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(std::fs::read_to_string(&served).unwrap(), "slow\n", "a request reached an Agent nobody reads");
     }
 
     async fn dedicated_transaction_initial_write_probe(timeout: bool) {
